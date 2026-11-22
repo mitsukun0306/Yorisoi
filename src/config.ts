@@ -2,8 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { GmailAdapter } from './adapters/gmail.ts';
 import { InstagramAdapter } from './adapters/instagram.ts';
 import { SlackAdapter } from './adapters/slack.ts';
-import { extractSlackSession } from './auth/slack-session.ts';
-import { updateEnvFile } from './env-file.ts';
+import { SlackBrowserAdapter } from './adapters/slack-browser.ts';
 import { DEFAULT_SLACK_EMAIL_QUERY, SlackEmailAdapter } from './adapters/slack-email.ts';
 import { demoAdapters } from './adapters/mock.ts';
 import { DEFAULT_AUTO_REPLY, validateRules, type AutoReplyConfig } from './core/rules.ts';
@@ -28,7 +27,8 @@ export function buildAdapters(env: Env): SnsAdapter[] {
     );
   }
   // Slackアプリを入れられない場合は、Slackの通知メールを Gmail 経由で取り込む
-  const slackViaGmail = env.SLACK_VIA_GMAIL === '1' && !env.SLACK_USER_TOKEN;
+  const slackHasAdapter = Boolean(env.SLACK_USER_TOKEN) || env.SLACK_BROWSER === '1';
+  const slackViaGmail = env.SLACK_VIA_GMAIL === '1' && !slackHasAdapter;
   const slackEmailQuery = env.SLACK_EMAIL_QUERY || DEFAULT_SLACK_EMAIL_QUERY;
   if (env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_REFRESH_TOKEN) {
     const gmail = new GmailAdapter({
@@ -42,34 +42,23 @@ export function buildAdapters(env: Env): SnsAdapter[] {
     adapters.push(gmail);
     if (slackViaGmail) adapters.push(new SlackEmailAdapter(gmail, slackEmailQuery));
   }
+  const dmLimit = Number(env.SLACK_DM_LIMIT || 20);
   if (env.SLACK_USER_TOKEN) {
-    if (env.SLACK_USER_TOKEN.startsWith('xoxc-') && !env.SLACK_SESSION_COOKIE) {
-      throw new Error('SLACK_USER_TOKEN が xoxc- のときは SLACK_SESSION_COOKIE（Cookie の d の値）も必要です');
-    }
+    // Slackアプリのユーザートークン（xoxp-）で公式につなぐ
+    adapters.push(new SlackAdapter({ userToken: env.SLACK_USER_TOKEN, dmLimit }));
+  } else if (env.SLACK_BROWSER === '1') {
+    // アプリを入れられない場合は、本人がログインした専用ブラウザをサーバー上で動かしてつなぐ
     adapters.push(
-      new SlackAdapter({
-        userToken: env.SLACK_USER_TOKEN,
-        sessionCookie: env.SLACK_SESSION_COOKIE || undefined,
-        dmLimit: Number(env.SLACK_DM_LIMIT || 20),
-        refreshSession: env.SLACK_AUTO_LOGIN === '1' ? () => refreshSlackSession(env) : undefined,
+      new SlackBrowserAdapter({
+        profileDir: env.SLACK_BROWSER_PROFILE || 'data/slack-browser',
+        team: env.SLACK_TEAM || undefined,
+        dmLimit,
+        headless: env.SLACK_BROWSER_SHOW !== '1',
       }),
     );
   }
   if (env.YORISOI_MOCK === '1') adapters.push(...demoAdapters());
   return adapters;
-}
-
-/** Yorisoi 専用ブラウザに残っているログインから、Slack のログイン情報を画面を出さずに取り直して .env も更新する。 */
-async function refreshSlackSession(env: Env): Promise<{ token: string; cookie: string }> {
-  const s = await extractSlackSession({
-    profileDir: env.SLACK_BROWSER_PROFILE || 'data/slack-browser',
-    headless: true,
-    team: env.SLACK_TEAM || undefined,
-    timeoutMs: 60_000,
-  });
-  await updateEnvFile(env.YORISOI_ENV_FILE || '.env', { SLACK_USER_TOKEN: s.token, SLACK_SESSION_COOKIE: s.cookie });
-  console.error('Slack のログイン情報を自動で取り直しました');
-  return s;
 }
 
 export function buildNotifiers(env: Env): Notifier[] {

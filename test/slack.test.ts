@@ -72,27 +72,3 @@ test('Slack: ok:false はエラーにする', async () => {
   const { fetch } = fakeFetch({ 'auth.test': { ok: false, error: 'invalid_auth' } });
   await assert.rejects(new SlackAdapter(config, fetch).fetchMentions(), /invalid_auth/);
 });
-
-test('Slack（ブラウザのログイン情報）: フォーム送信でトークンを渡し、Cookie の d を付ける', async () => {
-  const { fetch, calls } = fakeFetch(routes);
-  const a = new SlackAdapter({ ...config, userToken: 'xoxc-abc', sessionCookie: 'xoxd-a/b+c=' }, fetch);
-  const [m] = await a.fetchMentions();
-  await a.reply(m, '確認します！');
-  for (const c of calls) {
-    assert.equal(c.method, 'POST');
-    assert.equal(c.headers.Cookie, 'd=xoxd-a%2Fb%2Bc%3D');
-    assert.equal(c.headers.Authorization, undefined);
-    assert.equal(new URLSearchParams(c.body).get('token'), 'xoxc-abc');
-  }
-  const post = calls.find((c) => c.url.endsWith('chat.postMessage'))!;
-  const form = new URLSearchParams(post.body);
-  assert.equal(form.get('channel'), 'C1');
-  assert.equal(form.get('text'), '確認します！');
-  assert.equal(form.get('thread_ts'), '1763434700.000000');
-});
-
-test('Slack（ブラウザのログイン情報）: すでにURLエンコード済みの d はそのまま使う', async () => {
-  const { fetch, calls } = fakeFetch(routes);
-  await new SlackAdapter({ ...config, userToken: 'xoxc-abc', sessionCookie: 'xoxd-a%2Fb' }, fetch).fetchMentions();
-  assert.equal(calls[0].headers.Cookie, 'd=xoxd-a%2Fb');
-});
