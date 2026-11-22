@@ -41,7 +41,16 @@ export function buildAdapters(env: Env): SnsAdapter[] {
     if (slackViaGmail) adapters.push(new SlackEmailAdapter(gmail, slackEmailQuery));
   }
   if (env.SLACK_USER_TOKEN) {
-    adapters.push(new SlackAdapter({ userToken: env.SLACK_USER_TOKEN, dmLimit: Number(env.SLACK_DM_LIMIT || 20) }));
+    if (env.SLACK_USER_TOKEN.startsWith('xoxc-') && !env.SLACK_SESSION_COOKIE) {
+      throw new Error('SLACK_USER_TOKEN が xoxc- のときは SLACK_SESSION_COOKIE（Cookie の d の値）も必要です');
+    }
+    adapters.push(
+      new SlackAdapter({
+        userToken: env.SLACK_USER_TOKEN,
+        sessionCookie: env.SLACK_SESSION_COOKIE || undefined,
+        dmLimit: Number(env.SLACK_DM_LIMIT || 20),
+      }),
+    );
   }
   if (env.YORISOI_MOCK === '1') adapters.push(...demoAdapters());
   return adapters;

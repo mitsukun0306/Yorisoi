@@ -2,13 +2,19 @@ import type { Mention, SnsAdapter } from '../core/types.ts';
 import { requestJson, type FetchFn } from './http.ts';
 
 /**
- * Slack Web API を使うアダプタ。自分のユーザートークン（xoxp-）で動き、返信も自分の名前で投稿する。
+ * Slack Web API を使うアダプタ。返信も自分の名前で投稿する。2通りのログイン方法に対応する。
  *
- * 必要なユーザートークンのスコープ:
- *   search:read（メンション検索）, im:read, im:history（DM）, users:read（名前の表示）, chat:write（返信）
+ * 1. Slackアプリのユーザートークン（xoxp-）
+ *    必要なスコープ: search:read, im:read, im:history, users:read, chat:write
+ * 2. ブラウザでログインしたときの情報（トークン xoxc- と Cookie の d）
+ *    アプリを追加できないワークスペース向け。Slackの公式な連携方法ではないので、ワークスペースの管理者の了承を得て使う。
+ *    Slackからログアウトすると使えなくなる。パスワードと同じくらい大事な情報なので .env の外に出さないこと。
  */
 export interface SlackConfig {
+  /** xoxp-（アプリ）または xoxc-（ブラウザのログイン情報） */
   userToken: string;
+  /** ブラウザのログイン情報を使うときの Cookie「d」の値（xoxd-） */
+  sessionCookie?: string;
   /** DMを見に行く会話の数 */
   dmLimit: number;
   apiBase?: string;
@@ -53,8 +59,20 @@ export class SlackAdapter implements SnsAdapter {
 
   private async call<T extends SlackResponse>(method: string, params: Record<string, string> = {}, post = false) {
     const base = this.config.apiBase ?? 'https://slack.com/api';
+    let res: T;
+    if (this.config.sessionCookie) {
+      // ブラウザのログイン情報は、ブラウザと同じくフォーム送信でトークンを渡し、Cookie を付ける
+      const cookie = this.config.sessionCookie.includes('%') ? this.config.sessionCookie : encodeURIComponent(this.config.sessionCookie);
+      res = await requestJson<T>(this.fetchFn, `${base}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `d=${cookie}` },
+        body: new URLSearchParams({ ...params, token: this.config.userToken }).toString(),
+      });
+      if (!res.ok) throw new Error(`Slack ${method}: ${res.error}${res.error === 'invalid_auth' ? '（ログイン情報が切れています。取り直してください）' : ''}`);
+      return res;
+    }
     const headers = { Authorization: `Bearer ${this.config.userToken}` };
-    const res = post
+    res = post
       ? await requestJson<T>(this.fetchFn, `${base}/${method}`, { method: 'POST', headers, json: params })
       : await requestJson<T>(this.fetchFn, `${base}/${method}?${new URLSearchParams(params)}`, { headers });
     // Slackはエラーでも HTTP 200 で ok:false を返す

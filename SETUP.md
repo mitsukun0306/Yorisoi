@@ -51,7 +51,32 @@
    SLACK_USER_TOKEN=xoxp-...
    ```
 
-### Slackアプリを追加できない場合（メール通知で取り込む）
+### Slackアプリを追加できない場合（ブラウザのログイン情報を使う・返信もできる）
+
+ワークスペースの管理者の了承を得たうえで使ってください。Slack の公式な連携方法ではないため、
+Slack の仕様変更で動かなくなることがあります。ここで取る2つの値はパスワードと同じくらい大事な情報なので、
+`.env` 以外には書かず、人に見せないでください。
+
+1. Chrome か Edge で https://app.slack.com を開き、ワークスペースにログインする
+2. **トークン（xoxc-）を取る**: F12 →「Console（コンソール）」タブで次を貼り付けて Enter
+   （貼り付けが止められたら、先に `allow pasting` と入力して Enter）
+   ```js
+   Object.values(JSON.parse(localStorage.localConfig_v2).teams).map(t => `${t.name}: ${t.token}`).join('\n')
+   ```
+   表示された中から、使うワークスペースの `xoxc-` で始まる値をコピーして .env に入れる
+   ```
+   SLACK_USER_TOKEN=xoxc-...
+   ```
+3. **Cookie（d）を取る**: 同じ F12 の画面で「Application（アプリケーション）」→「Cookies」→ `https://app.slack.com` →
+   名前が `d` の行の「Value」（`xoxd-` で始まる）をコピーして .env に入れる
+   ```
+   SLACK_SESSION_COOKIE=xoxd-...
+   ```
+4. Yorisoi を起動し直す（PowerShell で Ctrl+C → `npm.cmd start`）
+
+ブラウザで Slack から**ログアウトすると使えなくなります**。受信箱に「ログイン情報が切れています」と出たら、手順2〜3で取り直してください。
+
+### Slackアプリを追加できない場合（メール通知で取り込む・返信はSlackで）
 
 ワークスペースの設定でアプリを追加できないときは、Slack の **メール通知** を Gmail 経由で取り込めます。
 管理者の許可は要りませんが、次の制限があります。
