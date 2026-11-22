@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { GmailAdapter } from './adapters/gmail.ts';
 import { InstagramAdapter } from './adapters/instagram.ts';
 import { SlackAdapter } from './adapters/slack.ts';
+import { extractSlackSession } from './auth/slack-session.ts';
+import { updateEnvFile } from './env-file.ts';
 import { DEFAULT_SLACK_EMAIL_QUERY, SlackEmailAdapter } from './adapters/slack-email.ts';
 import { demoAdapters } from './adapters/mock.ts';
 import { DEFAULT_AUTO_REPLY, validateRules, type AutoReplyConfig } from './core/rules.ts';
@@ -49,11 +51,25 @@ export function buildAdapters(env: Env): SnsAdapter[] {
         userToken: env.SLACK_USER_TOKEN,
         sessionCookie: env.SLACK_SESSION_COOKIE || undefined,
         dmLimit: Number(env.SLACK_DM_LIMIT || 20),
+        refreshSession: env.SLACK_AUTO_LOGIN === '1' ? () => refreshSlackSession(env) : undefined,
       }),
     );
   }
   if (env.YORISOI_MOCK === '1') adapters.push(...demoAdapters());
   return adapters;
+}
+
+/** Yorisoi 専用ブラウザに残っているログインから、Slack のログイン情報を画面を出さずに取り直して .env も更新する。 */
+async function refreshSlackSession(env: Env): Promise<{ token: string; cookie: string }> {
+  const s = await extractSlackSession({
+    profileDir: env.SLACK_BROWSER_PROFILE || 'data/slack-browser',
+    headless: true,
+    team: env.SLACK_TEAM || undefined,
+    timeoutMs: 60_000,
+  });
+  await updateEnvFile(env.YORISOI_ENV_FILE || '.env', { SLACK_USER_TOKEN: s.token, SLACK_SESSION_COOKIE: s.cookie });
+  console.error('Slack のログイン情報を自動で取り直しました');
+  return s;
 }
 
 export function buildNotifiers(env: Env): Notifier[] {

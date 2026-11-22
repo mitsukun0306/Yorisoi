@@ -4,9 +4,12 @@
   "private": true,
   "description": "Yorisoi: 人生をサポートする個人用アプリ（第一弾: SNS返信の集約・通知・返信）",
   "type": "module",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/cli.ts serve",
+    "auth:slack": "node --env-file-if-exists=.env src/auth/slack-auth.ts",
     "auth:gmail": "node --env-file-if-exists=.env src/auth/gmail-auth.ts",
     "yorisoi": "node --env-file-if-exists=.env src/cli.ts",
     "test": "node --test \"test/**/*.test.ts\"",
@@ -15,5 +18,8 @@
   "devDependencies": {
     "@types/node": "22.20.5",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.0"
   }
 }

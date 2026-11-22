@@ -15,6 +15,8 @@ export interface SlackConfig {
   userToken: string;
   /** ブラウザのログイン情報を使うときの Cookie「d」の値（xoxd-） */
   sessionCookie?: string;
+  /** ログイン情報が切れたときに取り直す処理（自動ログイン） */
+  refreshSession?: () => Promise<{ token: string; cookie: string }>;
   /** DMを見に行く会話の数 */
   dmLimit: number;
   apiBase?: string;
@@ -53,11 +55,35 @@ export class SlackAdapter implements SnsAdapter {
   private readonly fetchFn: FetchFn;
 
   constructor(config: SlackConfig, fetchFn: FetchFn = fetch) {
-    this.config = config;
+    this.config = { ...config };
     this.fetchFn = fetchFn;
   }
 
-  private async call<T extends SlackResponse>(method: string, params: Record<string, string> = {}, post = false) {
+  private refreshing?: Promise<void>;
+
+  private async call<T extends SlackResponse>(method: string, params: Record<string, string> = {}, post = false): Promise<T> {
+    try {
+      return await this.callOnce<T>(method, params, post);
+    } catch (err) {
+      const expired = /invalid_auth|not_authed|token_revoked|token_expired/.test((err as Error).message);
+      if (!expired || !this.config.refreshSession) throw err;
+      // ログイン情報が切れていたら、一度だけ取り直してやり直す（同時に何回も取り直さない）
+      this.refreshing ??= this.config
+        .refreshSession()
+        .then(({ token, cookie }) => {
+          if (token === this.config.userToken && cookie === this.config.sessionCookie) {
+            throw new Error('Slack のログインが切れています。npm.cmd run auth:slack でログインし直してください');
+          }
+          this.config.userToken = token;
+          this.config.sessionCookie = cookie;
+        })
+        .finally(() => (this.refreshing = undefined));
+      await this.refreshing;
+      return this.callOnce<T>(method, params, post);
+    }
+  }
+
+  private async callOnce<T extends SlackResponse>(method: string, params: Record<string, string>, post: boolean) {
     const base = this.config.apiBase ?? 'https://slack.com/api';
     let res: T;
     if (this.config.sessionCookie) {
