@@ -73,6 +73,7 @@ export class Yorisoi {
     if (!cfg.enabled || cfg.rules.length === 0) return;
     for (const m of result.added) {
       if (firstSync.has(m.platform)) continue;
+      if (m.canReply === false) continue;
       const rule = matchRule(m, cfg.rules);
       if (!rule) continue;
       if (cfg.dryRun) {
@@ -95,6 +96,7 @@ export class Yorisoi {
     const m = store.find(id);
     if (!m) throw new Error(`メンションが見つかりません: ${id}`);
     if (!text.trim()) throw new Error('返信文が空です');
+    if (m.canReply === false) throw new Error('これは Yorisoi から返信できません。元のサービスで返信してください');
     if (m.status === 'replied' && by === 'rule') throw new Error('すでに返信済みです');
     await this.adapterFor(m.platform).reply(m, text);
     store.recordReply(m.id, text, by);

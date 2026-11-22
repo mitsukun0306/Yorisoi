@@ -52,6 +52,11 @@ export function demoAdapters(now = Date.now()): MockAdapter[] {
     new MockAdapter(
       [
         m('slack', '1', 'aoki', '#project: @mitsu 資料のレビューお願いできますか？今日中だと助かります', 12, '青木'),
+        {
+          ...m('slack', '2', '佐藤', '【佐藤 さんからの新着メッセージ】明日の定例、15分遅らせてもいいですか？', 50),
+          url: 'https://example.slack.com/archives/D1/p1',
+          canReply: false,
+        },
       ],
       'slack',
     ),

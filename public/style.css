@@ -106,6 +106,9 @@ button:disabled { opacity: 0.55; cursor: default; }
 .reply textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .reply-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .reopen { margin-top: 10px; }
+.external { margin-top: 10px; }
+.external-note { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+a.button { display: inline-block; text-decoration: none; border-radius: 999px; padding: 8px 16px; font-weight: 600; font-size: 14px; }
 
 .empty { text-align: center; padding: 48px 16px; color: var(--muted); }
 .empty-title { font-weight: 700; color: var(--text); margin: 0 0 4px; }

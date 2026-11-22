@@ -16,6 +16,8 @@ export interface Mention {
   createdAt: string;
   /** 返信するときにアダプタが必要とする情報（SNSごとに中身が違う） */
   replyRef: Record<string, string>;
+  /** false のときは Yorisoi から返信できない（元のサービスで返信する） */
+  canReply?: boolean;
 }
 
 export type MentionStatus = 'new' | 'notified' | 'replied' | 'ignored';

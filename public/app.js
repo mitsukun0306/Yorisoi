@@ -99,6 +99,24 @@ function renderItem(m) {
     return li;
   }
 
+  if (m.canReply === false) {
+    // Yorisoi から返信できないもの（Slackの通知メールなど）は、元のサービスへのリンクを出す
+    form.remove();
+    const ext = li.querySelector('.external');
+    ext.hidden = false;
+    const name = LABEL[m.platform] ?? m.platform;
+    ext.querySelector('.external-note').textContent = `${name}の通知メールから取り込んだため、返信は${name}で行います。`;
+    const openBtn = ext.querySelector('.open-external');
+    if (m.url && /^https:\/\//.test(m.url)) {
+      openBtn.href = m.url;
+      openBtn.textContent = `${name}で開く ↗`;
+      li.querySelector('.open-link')?.remove();
+    } else openBtn.remove();
+    ext.querySelector('.ignore').onclick = () => act(m, 'ignore').catch((err) => toast(err.message, true));
+    ext.querySelector('.done').onclick = () => act(m, 'done').catch((err) => toast(err.message, true));
+    return li;
+  }
+
   const textarea = form.querySelector('textarea');
   const sendBtn = form.querySelector('.send');
   const draftKey = `yorisoi-draft:${m.id}`;

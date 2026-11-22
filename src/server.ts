@@ -85,7 +85,7 @@ export function createAppServer(deps: ServerDeps): Server {
       return send(res, 200, { added: r.added.length, errors: r.errors, autoReplies: r.autoReplies });
     }
 
-    const action = path.match(/^\/api\/mentions\/([^/]+)\/(reply|ignore|reopen)$/);
+    const action = path.match(/^\/api\/mentions\/([^/]+)\/(reply|ignore|reopen|done)$/);
     if (action && method === 'POST') {
       const id = decodeURIComponent(action[1]);
       const m = store.get(id);
@@ -99,7 +99,9 @@ export function createAppServer(deps: ServerDeps): Server {
           throw new HttpError(502, `返信できませんでした: ${(err as Error).message}`);
         }
       } else {
-        store.setStatus(id, action[2] === 'ignore' ? 'ignored' : 'notified');
+        // done: 元のサービスで返信を済ませたものを「返信済み」にする
+        const next = { ignore: 'ignored', reopen: 'notified', done: 'replied' } as const;
+        store.setStatus(id, next[action[2] as keyof typeof next]);
       }
       await store.save();
       return send(res, 200, { mention: store.get(id) });

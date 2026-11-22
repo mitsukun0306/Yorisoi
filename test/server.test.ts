@@ -72,6 +72,17 @@ test('アプリ: 対応不要と、未返信に戻す', async (t) => {
   assert.equal((await (await post(`${s.base}/api/mentions/${id}/reopen`)).json()).mention.status, 'notified');
 });
 
+test('アプリ: 返信できないものは返信を拒み、「返信した」で返信済みにできる', async (t) => {
+  const s = await start();
+  t.after(s.close);
+  (s.adapter as unknown as { mentions: Mention[] }).mentions.push({ ...mention('2.0', '通知メール'), canReply: false });
+  await post(`${s.base}/api/sync`);
+  const id = encodeURIComponent('slack:C1:2.0');
+  assert.equal((await post(`${s.base}/api/mentions/${id}/reply`, { text: 'x' })).status, 502);
+  assert.equal(s.adapter.sent.length, 0);
+  assert.equal((await (await post(`${s.base}/api/mentions/${id}/done`)).json()).mention.status, 'replied');
+});
+
 test('アプリ: 空の返信や存在しないIDはエラー', async (t) => {
   const s = await start();
   t.after(s.close);

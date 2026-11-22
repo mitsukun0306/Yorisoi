@@ -32,6 +32,7 @@ npm start              # http://localhost:3000 を開く
 | Instagram | 自分の最近の投稿へのコメント、DM（任意） | コメントへの返信、DMへの返信 | Instagram API with Instagram Login |
 | Gmail | 条件に合う未読メール（初期値: メインの受信トレイの未読） | 同じスレッドに返信 | Gmail API |
 | Slack | 自分へのメンション、DM | スレッド返信 / DM返信（自分の名前で） | Slack Web API（ユーザートークン） |
+| Slack（アプリを入れられない場合） | Slackのメール通知（Gmail経由） | できない（Slackで開いて返信） | Gmail API |
 
 ### できないこと（各サービスの仕様による制限）
 

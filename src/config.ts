@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { GmailAdapter } from './adapters/gmail.ts';
 import { InstagramAdapter } from './adapters/instagram.ts';
 import { SlackAdapter } from './adapters/slack.ts';
+import { DEFAULT_SLACK_EMAIL_QUERY, SlackEmailAdapter } from './adapters/slack-email.ts';
 import { demoAdapters } from './adapters/mock.ts';
 import { DEFAULT_AUTO_REPLY, validateRules, type AutoReplyConfig } from './core/rules.ts';
 import type { Notifier, SnsAdapter } from './core/types.ts';
@@ -24,16 +25,20 @@ export function buildAdapters(env: Env): SnsAdapter[] {
       }),
     );
   }
+  // Slackアプリを入れられない場合は、Slackの通知メールを Gmail 経由で取り込む
+  const slackViaGmail = env.SLACK_VIA_GMAIL === '1' && !env.SLACK_USER_TOKEN;
+  const slackEmailQuery = env.SLACK_EMAIL_QUERY || DEFAULT_SLACK_EMAIL_QUERY;
   if (env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_REFRESH_TOKEN) {
-    adapters.push(
-      new GmailAdapter({
-        clientId: env.GMAIL_CLIENT_ID,
-        clientSecret: env.GMAIL_CLIENT_SECRET,
-        refreshToken: env.GMAIL_REFRESH_TOKEN,
-        query: env.GMAIL_QUERY || 'in:inbox is:unread category:primary -from:me',
-        maxResults: Number(env.GMAIL_MAX_RESULTS || 20),
-      }),
-    );
+    const gmail = new GmailAdapter({
+      clientId: env.GMAIL_CLIENT_ID,
+      clientSecret: env.GMAIL_CLIENT_SECRET,
+      refreshToken: env.GMAIL_REFRESH_TOKEN,
+      query: env.GMAIL_QUERY || 'in:inbox is:unread category:primary -from:me',
+      maxResults: Number(env.GMAIL_MAX_RESULTS || 20),
+      exclude: slackViaGmail ? slackEmailQuery : undefined,
+    });
+    adapters.push(gmail);
+    if (slackViaGmail) adapters.push(new SlackEmailAdapter(gmail, slackEmailQuery));
   }
   if (env.SLACK_USER_TOKEN) {
     adapters.push(new SlackAdapter({ userToken: env.SLACK_USER_TOKEN, dmLimit: Number(env.SLACK_DM_LIMIT || 20) }));

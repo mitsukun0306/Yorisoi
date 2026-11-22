@@ -13,6 +13,8 @@ export interface GmailConfig {
   refreshToken: string;
   /** 集める対象のGmail検索条件 */
   query: string;
+  /** この条件に当たるメールは Gmail としては集めない（Slackの通知メールなど、別の形で扱うもの） */
+  exclude?: string;
   maxResults: number;
   /** テスト用 */
   apiBase?: string;
@@ -24,16 +26,35 @@ interface GmailHeader {
   value: string;
 }
 
-interface GmailMessage {
+interface GmailPart {
+  mimeType?: string;
+  body?: { data?: string };
+  parts?: GmailPart[];
+}
+
+export interface GmailMessage {
   id: string;
   threadId: string;
   snippet: string;
   internalDate: string;
-  payload: { headers: GmailHeader[] };
+  payload: GmailPart & { headers: GmailHeader[] };
 }
 
-const header = (m: GmailMessage, name: string) =>
+export const header = (m: GmailMessage, name: string) =>
   m.payload.headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+
+/** 本文（text/plain を優先、なければ text/html）をテキストで取り出す。format=full で取得したときだけ使える。 */
+export function messageBody(m: GmailMessage): string {
+  const found: Record<string, string> = {};
+  const walk = (p: GmailPart) => {
+    if (p.body?.data && p.mimeType && !found[p.mimeType]) {
+      found[p.mimeType] = Buffer.from(p.body.data, 'base64url').toString('utf8');
+    }
+    p.parts?.forEach(walk);
+  };
+  walk(m.payload);
+  return found['text/plain'] ?? found['text/html'] ?? '';
+}
 
 /** "山田 太郎 <taro@example.com>" → { name: '山田 太郎', email: 'taro@example.com' } */
 export function parseAddress(from: string): { name?: string; email: string } {
@@ -100,13 +121,22 @@ export class GmailAdapter implements SnsAdapter {
     });
   }
 
-  async fetchMentions(): Promise<Mention[]> {
-    const qs = new URLSearchParams({ q: this.config.query, maxResults: String(this.config.maxResults) });
+  /** Gmail を検索して、当たったメールを取ってくる（Slack通知メールの取り込みでも使う）。 */
+  async search(query: string, maxResults: number, format: 'metadata' | 'full' = 'metadata'): Promise<GmailMessage[]> {
+    const qs = new URLSearchParams({ q: query, maxResults: String(maxResults) });
     const list = await this.get<{ messages?: { id: string }[] }>(`/messages?${qs}`);
     const meta = ['From', 'Subject', 'Message-ID', 'Reply-To'].map((h) => `metadataHeaders=${h}`).join('&');
-    const out: Mention[] = [];
+    const out: GmailMessage[] = [];
     for (const { id } of list.messages ?? []) {
-      const m = await this.get<GmailMessage>(`/messages/${id}?format=metadata&${meta}`);
+      out.push(await this.get<GmailMessage>(`/messages/${id}?format=${format}${format === 'metadata' ? `&${meta}` : ''}`));
+    }
+    return out;
+  }
+
+  async fetchMentions(): Promise<Mention[]> {
+    const query = this.config.exclude ? `${this.config.query} -(${this.config.exclude})` : this.config.query;
+    const out: Mention[] = [];
+    for (const m of await this.search(query, this.config.maxResults)) {
       const from = parseAddress(header(m, 'From'));
       const subject = header(m, 'Subject');
       out.push({
