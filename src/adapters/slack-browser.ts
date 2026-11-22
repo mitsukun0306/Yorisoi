@@ -51,14 +51,34 @@ export class SlackBrowserAdapter implements SnsAdapter {
     this.context = context;
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(this.opts.clientUrl ?? 'https://app.slack.com/client', { waitUntil: 'domcontentloaded' });
-    await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
+    await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => {});
 
-    // ログイン済みのワークスペースのトークンを、クライアントの localStorage から取り出す
+    const team = await this.waitForTeam(page);
+    // トークンはそのワークスペース自身のホストでしか通らない（app.slack.com は入口）。
+    // localStorage はオリジンごとに別なので、ワークスペースのホストに移ってトークンを読み直す。
+    const current = new URL(page.url()).origin;
+    const teamOrigin = team.url ? new URL(team.url).origin : current;
+    let token = team.token!;
+    if (teamOrigin !== current) {
+      await page.goto(`${teamOrigin}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => {});
+      token = pickTeam(await this.readTeamsRetry(page), this.opts.team)?.token ?? token;
+    }
+    this.call = (method, params = {}) => this.pageCall(page, token, method, params);
+    return this.call;
+  }
+
+  private async readTeamsRetry(page: Page) {
     let teams = await readSlackTeams(page);
-    for (let i = 0; i < 6 && !teams.some((t) => t.token?.startsWith('xoxc-')); i++) {
+    for (let i = 0; i < 8 && !teams.some((t) => t.token?.startsWith('xoxc-')); i++) {
       await page.waitForTimeout(1000);
       teams = await readSlackTeams(page);
     }
+    return teams;
+  }
+
+  private async waitForTeam(page: Page) {
+    const teams = await this.readTeamsRetry(page);
     const team = pickTeam(teams, this.opts.team);
     if (!team) {
       await this.close();
@@ -69,8 +89,7 @@ export class SlackBrowserAdapter implements SnsAdapter {
           : 'Slack にログインできていません。npm.cmd run auth:slack でログインし直してください',
       );
     }
-    this.call = (method, params = {}) => this.pageCall(page, team.token!, method, params);
-    return this.call;
+    return team;
   }
 
   /** Slack クライアントのページの中から、その API を呼ぶ（ブラウザ本来のアクセスとして実行される）。 */

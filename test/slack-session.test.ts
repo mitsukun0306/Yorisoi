@@ -94,3 +94,49 @@ test(
     assert.equal(mentions[0].text, '#g: レビュー');
   },
 );
+
+test(
+  'SlackBrowserAdapter: 入口から、ワークスペース自身のホストに移ってそのAPIを呼ぶ',
+  { skip: !existsSync(browser) && 'テスト用のブラウザが無い環境' },
+  async (t) => {
+    // ワークスペースのホスト（入口とは別オリジン）。ここのトークンとAPIだけが正しい。
+    let workspaceApiHit = false;
+    const workspace = createServer((req, res) => {
+      if (req.url?.startsWith('/api/')) {
+        workspaceApiHit = true;
+        const method = req.url.slice(5).split('?')[0];
+        const bodies: Record<string, unknown> = {
+          'auth.test': { ok: true, user_id: 'UME', team_id: 'T', url: 'http://ws/' },
+          'search.messages': { ok: true, messages: { matches: [] } },
+          'conversations.list': { ok: true, channels: [] },
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(bodies[method] ?? { ok: true }));
+        return;
+      }
+      // ワークスペースのホストでは、ここの正しいトークンを置く
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<script>localStorage.setItem('localConfig_v2', JSON.stringify({ teams: {
+        T1: { name: 'Acme', token: 'xoxc-REAL' } } }))</script>`);
+    });
+    await new Promise<void>((r) => workspace.listen(0, '127.0.0.1', r));
+    t.after(() => workspace.close());
+    const wsUrl = `http://127.0.0.1:${(workspace.address() as AddressInfo).port}`;
+
+    // 入口（app.slack.com 相当）。team.url でワークスペースのホストを指す。API はここには無い。
+    const entry = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<script>localStorage.setItem('localConfig_v2', JSON.stringify({ teams: {
+        T1: { name: 'Acme', token: 'xoxc-ENTRY', url: '${wsUrl}/' } } }))</script>`);
+    });
+    await new Promise<void>((r) => entry.listen(0, '127.0.0.1', r));
+    t.after(() => entry.close());
+    const clientUrl = `http://127.0.0.1:${(entry.address() as AddressInfo).port}/client`;
+    const profileDir = await mkdtemp(join(tmpdir(), 'yorisoi-slack2-'));
+
+    const a = new SlackBrowserAdapter({ profileDir, dmLimit: 5, executablePath: browser, clientUrl });
+    t.after(() => a.close());
+    await a.fetchMentions();
+    assert.equal(workspaceApiHit, true, 'ワークスペースのホストのAPIが呼ばれる');
+  },
+);
