@@ -8,6 +8,8 @@ import { Yorisoi } from '../src/core/yorisoi.ts';
 import { DEFAULT_AUTO_REPLY } from '../src/core/rules.ts';
 import type { Mention } from '../src/core/types.ts';
 import { InAppNotifier } from '../src/notifiers/in-app.ts';
+import { PushNotifier } from '../src/notifiers/push.ts';
+import { createECDH, randomBytes } from 'node:crypto';
 import { createAppServer } from '../src/server.ts';
 import { tempFile } from './helpers.ts';
 
@@ -24,11 +26,18 @@ async function start(accessToken?: string) {
   const store = new MentionStore(await tempFile());
   const adapter = new MockAdapter([mention('1.0', 'レビューお願いします')], 'slack');
   const inApp = new InAppNotifier();
-  const app = new Yorisoi({ adapters: [adapter], notifiers: [inApp], store, autoReply: DEFAULT_AUTO_REPLY, log: () => {} });
+  const pushCalls: string[] = [];
+  const push = new PushNotifier({ path: await tempFile('push.json') }, (async (url: string) => {
+    pushCalls.push(String(url));
+    return new Response('', { status: 201 });
+  }) as typeof fetch);
+  await push.load();
+  const app = new Yorisoi({ adapters: [adapter], notifiers: [inApp, push], store, autoReply: DEFAULT_AUTO_REPLY, log: () => {} });
   const server = createAppServer({
     app,
     store,
     inApp,
+    push,
     accessToken,
     platforms: ['slack'],
     publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
@@ -36,7 +45,7 @@ async function start(accessToken?: string) {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); });
-  return { base, adapter, store, inApp, close };
+  return { base, adapter, store, inApp, push, pushCalls, close };
 }
 
 const post = (url: string, body: unknown = {}, headers: Record<string, string> = {}) =>
@@ -120,4 +129,49 @@ test('アプリ: 新着はイベントで画面に届く', async (t) => {
   let text = '';
   while (!text.includes('event: mentions')) text += new TextDecoder().decode((await reader.read()).value);
   assert.match(text, /レビューお願いします/);
+});
+
+test('アプリ: URLに載せた合言葉は、新着の受信（/api/events）でしか通らない', async (t) => {
+  const s = await start('secret');
+  t.after(s.close);
+  assert.equal((await fetch(`${s.base}/api/mentions?token=secret`)).status, 401);
+  const ctrl = new AbortController();
+  t.after(() => ctrl.abort());
+  assert.equal((await fetch(`${s.base}/api/events?token=secret`, { signal: ctrl.signal })).status, 200);
+  assert.equal((await fetch(`${s.base}/api/events?token=wrong`)).status, 401);
+});
+
+test('アプリ: 死活確認は合言葉なしで通り、中身は返さない', async (t) => {
+  const s = await start('secret');
+  t.after(s.close);
+  const res = await fetch(`${s.base}/healthz`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+});
+
+test('アプリ: プッシュ通知の登録 → テスト送信 → 新着で送信 → 解除', async (t) => {
+  const s = await start('secret');
+  t.after(s.close);
+  const auth = { Authorization: 'Bearer secret' };
+  assert.equal((await fetch(`${s.base}/api/push/key`)).status, 401);
+  const { publicKey } = await (await fetch(`${s.base}/api/push/key`, { headers: auth })).json();
+  assert.equal(Buffer.from(publicKey, 'base64url').length, 65);
+  assert.equal((await post(`${s.base}/api/push/test`, {}, auth)).status, 400); // まだ登録が無い
+
+  const ecdh = createECDH('prime256v1');
+  ecdh.generateKeys();
+  const subscription = {
+    endpoint: 'https://push.example/send/1',
+    keys: { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+  };
+  assert.equal((await post(`${s.base}/api/push/subscribe`, { subscription: { endpoint: 'x' } }, auth)).status, 400);
+  assert.equal((await post(`${s.base}/api/push/subscribe`, { subscription, origin: 'https://y.example' }, auth)).status, 200);
+  assert.deepEqual(await (await post(`${s.base}/api/push/test`, {}, auth)).json(), { sent: 1, failed: 0 });
+
+  await post(`${s.base}/api/sync`, {}, auth);
+  assert.deepEqual(s.pushCalls, [subscription.endpoint, subscription.endpoint]);
+
+  assert.equal((await post(`${s.base}/api/push/unsubscribe`, { endpoint: subscription.endpoint }, auth)).status, 200);
+  assert.equal(s.push.count, 0);
 });

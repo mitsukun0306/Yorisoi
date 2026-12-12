@@ -5,11 +5,14 @@ import { timingSafeEqual } from 'node:crypto';
 import type { MentionStore } from './core/store.ts';
 import type { Yorisoi } from './core/yorisoi.ts';
 import type { InAppNotifier } from './notifiers/in-app.ts';
+import type { PushNotifier } from './notifiers/push.ts';
 
 export interface ServerDeps {
   app: Yorisoi;
   store: MentionStore;
   inApp: InAppNotifier;
+  /** アプリを閉じていても届く通知（Web Push）。無ければ画面を開いている間だけ通知する */
+  push?: PushNotifier;
   /** 設定されていれば、すべてのAPIでこの合言葉を求める */
   accessToken?: string;
   /** 有効になっているサービスの名前（画面の表示用） */
@@ -26,6 +29,14 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
 };
 
+/** インターネットに公開しても安全側に倒すためのヘッダー（他サイトへの埋め込みや、URLの漏れを防ぐ） */
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+
 class HttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -35,7 +46,7 @@ class HttpError extends Error {
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...SECURITY_HEADERS });
   res.end(JSON.stringify(body));
 }
 
@@ -54,7 +65,9 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 
 function authorized(req: IncomingMessage, url: URL, token?: string): boolean {
   if (!token) return true;
-  const given = req.headers.authorization?.replace(/^Bearer /, '') ?? url.searchParams.get('token') ?? '';
+  // URLに合言葉を載せるのは、ヘッダーを付けられない新着の受信（EventSource）だけに限る（URLはログに残りやすいため）
+  const fromQuery = url.pathname === '/api/events' ? url.searchParams.get('token') : null;
+  const given = req.headers.authorization?.replace(/^Bearer /, '') ?? fromQuery ?? '';
   const a = Buffer.from(given);
   const b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
@@ -70,7 +83,37 @@ export function createAppServer(deps: ServerDeps): Server {
     const method = req.method ?? 'GET';
 
     if (path === '/api/status' && method === 'GET') {
-      return send(res, 200, { platforms: deps.platforms });
+      return send(res, 200, { platforms: deps.platforms, push: Boolean(deps.push) });
+    }
+
+    if (path === '/api/push/key' && method === 'GET') {
+      if (!deps.push) throw new HttpError(404, 'プッシュ通知は使えません');
+      return send(res, 200, { publicKey: deps.push.publicKey });
+    }
+
+    if (path.startsWith('/api/push/') && method === 'POST') {
+      if (!deps.push) throw new HttpError(404, 'プッシュ通知は使えません');
+      const body = await readJson(req);
+      if (path === '/api/push/subscribe') {
+        try {
+          await deps.push.subscribe(body.subscription, typeof body.origin === 'string' ? body.origin : undefined);
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
+        return send(res, 200, { ok: true });
+      }
+      if (path === '/api/push/unsubscribe') {
+        if (typeof body.endpoint === 'string') await deps.push.unsubscribe(body.endpoint);
+        return send(res, 200, { ok: true });
+      }
+      if (path === '/api/push/test') {
+        if (deps.push.count === 0) throw new HttpError(400, 'この端末で「通知をオン」にしてから試してください');
+        try {
+          return send(res, 200, await deps.push.send({ title: 'Yorisoi', body: '通知のテストです。届いていれば設定は完了です。' }));
+        } catch (err) {
+          throw new HttpError(502, (err as Error).message);
+        }
+      }
     }
 
     if (path === '/api/mentions' && method === 'GET') {
@@ -129,7 +172,7 @@ export function createAppServer(deps: ServerDeps): Server {
     if (!file.startsWith(normalize(deps.publicDir))) throw new HttpError(404, '見つかりません');
     try {
       const body = await readFile(file);
-      res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache', ...SECURITY_HEADERS });
       res.end(body);
     } catch {
       throw new HttpError(404, '見つかりません');
@@ -139,6 +182,8 @@ export function createAppServer(deps: ServerDeps): Server {
   return createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     try {
+      // クラウドの死活確認用。中身は何も返さないので合言葉は求めない
+      if (url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (!url.pathname.startsWith('/api/')) return await serveStatic(res, url);
       if (!authorized(req, url, deps.accessToken)) {
         return send(res, 401, { error: '合言葉が違います', needsToken: true });
