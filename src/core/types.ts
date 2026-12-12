@@ -34,6 +34,8 @@ export type MentionStatus = 'new' | 'notified' | 'replied' | 'ignored';
 export interface StoredMention extends Mention {
   status: MentionStatus;
   fetchedAt: string;
+  /** 状態（対応不要など）を最後に変えた日時 */
+  statusAt?: string;
   reply?: { text: string; sentAt: string; by: 'manual' | 'rule' };
 }
 
