@@ -162,3 +162,36 @@ test('設定: 保存期間は初期値62日、0で無期限', () => {
   assert.equal(keepDays({ YORISOI_KEEP_DAYS: '0' }), undefined);
   assert.throws(() => keepDays({ YORISOI_KEEP_DAYS: 'abc' }), /YORISOI_KEEP_DAYS/);
 });
+
+test('Gmail: 「使いすぎ」と言われたら待ってやり直し、それ以外のエラーはすぐ伝える', async () => {
+  let limitedOnce = 0;
+  const fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.host === 'oauth.test') return Response.json({ access_token: 'at', expires_in: 3600 });
+    if (url.pathname.endsWith('/messages')) return Response.json({ messages: [{ id: 'g1' }] });
+    if (limitedOnce++ < 2) {
+      return new Response(JSON.stringify({ error: { code: 403, message: "Quota exceeded for quota metric 'Total Query Cost'" } }), { status: 403 });
+    }
+    return Response.json(message('g1'));
+  }) as typeof globalThis.fetch;
+  const got = await new GmailAdapter({ ...config, retryWaitsMs: [1, 1, 1] }, fetch).fetchMentions();
+  assert.equal(got.length, 1);
+  assert.equal(limitedOnce, 3);
+
+  const always = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.host === 'oauth.test') return Response.json({ access_token: 'at', expires_in: 3600 });
+    return new Response('{"error":{"message":"Quota exceeded"}}', { status: 403 });
+  }) as typeof globalThis.fetch;
+  await assert.rejects(new GmailAdapter({ ...config, retryWaitsMs: [1] }, always).fetchMentions(), /HTTP 403/);
+
+  let calls = 0;
+  const forbidden = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.host === 'oauth.test') return Response.json({ access_token: 'at', expires_in: 3600 });
+    calls++;
+    return new Response('{"error":{"message":"Insufficient Permission"}}', { status: 403 });
+  }) as typeof globalThis.fetch;
+  await assert.rejects(new GmailAdapter({ ...config, retryWaitsMs: [1, 1] }, forbidden).fetchMentions(), /Insufficient/);
+  assert.equal(calls, 1, '権限のエラーはやり直さない');
+});
