@@ -18,6 +18,15 @@ export interface Mention {
   replyRef: Record<string, string>;
   /** false のときは Yorisoi から返信できない（元のサービスで返信する） */
   canReply?: boolean;
+  /** 同じサービスに複数のアカウントをつないだときの区別（1つ目のアカウントは無し） */
+  account?: string;
+  /** 画面に出すアカウントの名前（Gmailならメールアドレス） */
+  accountLabel?: string;
+}
+
+export interface FetchOptions {
+  /** すでに保存済みのIDかどうか。true のものは詳細を取り直さなくてよい */
+  known?: (id: string) => boolean;
 }
 
 export type MentionStatus = 'new' | 'notified' | 'replied' | 'ignored';
@@ -31,8 +40,10 @@ export interface StoredMention extends Mention {
 /** SNSごとのアダプタが実装するインターフェース。 */
 export interface SnsAdapter {
   readonly platform: Platform;
+  /** 同じサービスに複数のアカウントをつないだときの区別（1つ目のアカウントは無し） */
+  readonly account?: string;
   /** 自分宛ての返信・メンションを新しいものから取得する。 */
-  fetchMentions(): Promise<Mention[]>;
+  fetchMentions(options?: FetchOptions): Promise<Mention[]>;
   /** 指定したメンションに返信を投稿する。 */
   reply(mention: Mention, text: string): Promise<void>;
 }

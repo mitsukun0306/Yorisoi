@@ -13,6 +13,32 @@ import { WebhookNotifier, type WebhookFormat } from './notifiers/webhook.ts';
 
 type Env = Record<string, string | undefined>;
 
+/** 何日分を取り込んで残すか（初期値は約2か月）。0 にすると期間で絞らず、ずっと残す。 */
+export function keepDays(env: Env): number | undefined {
+  const days = Number(env.YORISOI_KEEP_DAYS ?? 62);
+  if (!Number.isFinite(days) || days < 0) throw new Error('YORISOI_KEEP_DAYS は0以上の数字にしてください');
+  return days || undefined;
+}
+
+/** つないである Gmail アカウントの一覧。1つ目は番号なし、2つ目以降は _2, _3 … を付けた名前で設定する。 */
+export function gmailAccounts(env: Env): { clientId: string; clientSecret: string; refreshToken: string; account?: string }[] {
+  const suffixes = Object.keys(env)
+    .map((k) => k.match(/^GMAIL_REFRESH_TOKEN_([A-Za-z0-9]+)$/)?.[1])
+    .filter((x): x is string => Boolean(x))
+    .sort((x, y) => x.localeCompare(y, 'en', { numeric: true }));
+  const out = [];
+  for (const suffix of [undefined, ...suffixes]) {
+    const tail = suffix ? `_${suffix}` : '';
+    const refreshToken = env[`GMAIL_REFRESH_TOKEN${tail}`];
+    // クライアントIDは、アカウントごとに指定が無ければ1つ目と同じものを使う
+    const clientId = env[`GMAIL_CLIENT_ID${tail}`] || env.GMAIL_CLIENT_ID;
+    const clientSecret = env[`GMAIL_CLIENT_SECRET${tail}`] || env.GMAIL_CLIENT_SECRET;
+    if (!refreshToken || !clientId || !clientSecret) continue;
+    out.push({ clientId, clientSecret, refreshToken, account: suffix?.toLowerCase() });
+  }
+  return out;
+}
+
 /** 環境変数が設定されているSNSだけを有効にする。 */
 export function buildAdapters(env: Env): SnsAdapter[] {
   const adapters: SnsAdapter[] = [];
@@ -30,17 +56,19 @@ export function buildAdapters(env: Env): SnsAdapter[] {
   const slackHasAdapter = Boolean(env.SLACK_USER_TOKEN) || env.SLACK_BROWSER === '1';
   const slackViaGmail = env.SLACK_VIA_GMAIL === '1' && !slackHasAdapter;
   const slackEmailQuery = env.SLACK_EMAIL_QUERY || DEFAULT_SLACK_EMAIL_QUERY;
-  if (env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET && env.GMAIL_REFRESH_TOKEN) {
+  // Gmail は複数のアカウントをつなげる。2つ目以降は GMAIL_REFRESH_TOKEN_2 のように番号を付ける
+  const accounts = gmailAccounts(env);
+  for (const acc of accounts) {
     const gmail = new GmailAdapter({
-      clientId: env.GMAIL_CLIENT_ID,
-      clientSecret: env.GMAIL_CLIENT_SECRET,
-      refreshToken: env.GMAIL_REFRESH_TOKEN,
+      ...acc,
       query: env.GMAIL_QUERY || 'in:inbox is:unread category:primary -from:me',
-      maxResults: Number(env.GMAIL_MAX_RESULTS || 20),
+      maxResults: Number(env.GMAIL_FETCH_LIMIT || 2000),
+      sinceDays: keepDays(env),
+      showAccount: accounts.length > 1,
       exclude: slackViaGmail ? slackEmailQuery : undefined,
     });
     adapters.push(gmail);
-    if (slackViaGmail) adapters.push(new SlackEmailAdapter(gmail, slackEmailQuery));
+    if (slackViaGmail) adapters.push(new SlackEmailAdapter(gmail, slackEmailQuery, Number(env.GMAIL_FETCH_LIMIT || 2000)));
   }
   const dmLimit = Number(env.SLACK_DM_LIMIT || 20);
   if (env.SLACK_USER_TOKEN) {

@@ -1,4 +1,4 @@
-import type { Mention, SnsAdapter } from '../core/types.ts';
+import type { FetchOptions, Mention, SnsAdapter } from '../core/types.ts';
 import { requestJson, type FetchFn } from './http.ts';
 
 /**
@@ -15,7 +15,14 @@ export interface GmailConfig {
   query: string;
   /** この条件に当たるメールは Gmail としては集めない（Slackの通知メールなど、別の形で扱うもの） */
   exclude?: string;
+  /** 1回に集める件数の上限（暴走を防ぐための安全弁） */
   maxResults: number;
+  /** この日数より前のメールは集めない（未設定なら期間で絞らない） */
+  sinceDays?: number;
+  /** 2つ目以降のアカウントの区別（1つ目は無し） */
+  account?: string;
+  /** true なら、どのアドレス宛てかをメッセージに付ける（複数アカウントをつないだとき） */
+  showAccount?: boolean;
   /** テスト用 */
   apiBase?: string;
   tokenUrl?: string;
@@ -85,10 +92,38 @@ export class GmailAdapter implements SnsAdapter {
   private token?: { value: string; expiresAt: number };
   private readonly config: GmailConfig;
   private readonly fetchFn: FetchFn;
+  readonly account?: string;
+  private address?: string;
 
   constructor(config: GmailConfig, fetchFn: FetchFn = fetch) {
     this.config = config;
     this.fetchFn = fetchFn;
+    this.account = config.account;
+  }
+
+  /** メンションのIDの前に付ける文字（2つ目以降のアカウントは区別を入れる）。 */
+  idPrefix(kind = ''): string {
+    return [kind, this.account].filter(Boolean).map((p) => `${p}:`).join('');
+  }
+
+  /** このアカウントのメールアドレス（画面に出す用）。取れなければ undefined。 */
+  async accountLabel(): Promise<string | undefined> {
+    if (!this.config.showAccount) return undefined;
+    if (!this.address) {
+      try {
+        this.address = (await this.get<{ emailAddress: string }>('/profile')).emailAddress;
+      } catch {
+        return this.account ? `Gmail ${this.account}` : undefined;
+      }
+    }
+    return this.address;
+  }
+
+  /** Gmail でこのメールを開くURL（複数アカウントのときは、どのアカウントかを指定する）。 */
+  threadUrl(threadId: string, label?: string): string {
+    return label?.includes('@')
+      ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(label)}#all/${threadId}`
+      : `https://mail.google.com/mail/u/0/#all/${threadId}`;
   }
 
   private get base() {
@@ -122,31 +157,58 @@ export class GmailAdapter implements SnsAdapter {
   }
 
   /** Gmail を検索して、当たったメールを取ってくる（Slack通知メールの取り込みでも使う）。 */
-  async search(query: string, maxResults: number, format: 'metadata' | 'full' = 'metadata'): Promise<GmailMessage[]> {
-    const qs = new URLSearchParams({ q: query, maxResults: String(maxResults) });
-    const list = await this.get<{ messages?: { id: string }[] }>(`/messages?${qs}`);
+  async search(
+    query: string,
+    maxResults: number,
+    format: 'metadata' | 'full' = 'metadata',
+    skip: (messageId: string) => boolean = () => false,
+  ): Promise<GmailMessage[]> {
+    // 期間で絞る（after: には秒単位の時刻を渡せる）
+    const since = this.config.sinceDays ? ` after:${Math.floor(Date.now() / 1000 - this.config.sinceDays * 86400)}` : '';
+    // 当たったメールのIDを、上限までページをめくって全部集める
+    const ids: string[] = [];
+    let pageToken: string | undefined;
+    do {
+      const qs = new URLSearchParams({ q: query + since, maxResults: String(Math.min(500, maxResults - ids.length)) });
+      if (pageToken) qs.set('pageToken', pageToken);
+      const list = await this.get<{ messages?: { id: string }[]; nextPageToken?: string }>(`/messages?${qs}`);
+      ids.push(...(list.messages ?? []).map((m) => m.id));
+      pageToken = list.nextPageToken;
+    } while (pageToken && ids.length < maxResults);
+
+    // すでに保存済みのものは取り直さない（毎回すべての中身を取りに行かないため）
+    const wanted = ids.slice(0, maxResults).filter((id) => !skip(id));
     const meta = ['From', 'Subject', 'Message-ID', 'Reply-To'].map((h) => `metadataHeaders=${h}`).join('&');
-    const out: GmailMessage[] = [];
-    for (const { id } of list.messages ?? []) {
-      out.push(await this.get<GmailMessage>(`/messages/${id}?format=${format}${format === 'metadata' ? `&${meta}` : ''}`));
-    }
+    const out: GmailMessage[] = new Array(wanted.length);
+    let next = 0;
+    const worker = async () => {
+      for (let i = next++; i < wanted.length; i = next++) {
+        out[i] = await this.get<GmailMessage>(`/messages/${wanted[i]}?format=${format}${format === 'metadata' ? `&${meta}` : ''}`);
+      }
+    };
+    // 件数が多いと時間がかかるので、少しだけ並行して取る
+    await Promise.all(Array.from({ length: Math.min(5, wanted.length) }, worker));
     return out;
   }
 
-  async fetchMentions(): Promise<Mention[]> {
+  async fetchMentions(options: FetchOptions = {}): Promise<Mention[]> {
     const query = this.config.exclude ? `${this.config.query} -(${this.config.exclude})` : this.config.query;
+    const prefix = `gmail:${this.idPrefix()}`;
+    const label = await this.accountLabel();
     const out: Mention[] = [];
-    for (const m of await this.search(query, this.config.maxResults)) {
+    for (const m of await this.search(query, this.config.maxResults, 'metadata', (id) => options.known?.(prefix + id) ?? false)) {
       const from = parseAddress(header(m, 'From'));
       const subject = header(m, 'Subject');
       out.push({
-        id: `gmail:${m.id}`,
+        id: prefix + m.id,
         platform: 'gmail',
         author: from.email,
         authorName: from.name,
         text: subject ? `【${subject}】${m.snippet}` : m.snippet,
-        url: `https://mail.google.com/mail/u/0/#all/${m.threadId}`,
+        url: this.threadUrl(m.threadId, label),
         createdAt: new Date(Number(m.internalDate)).toISOString(),
+        ...(this.account ? { account: this.account } : {}),
+        ...(label ? { accountLabel: label } : {}),
         replyRef: {
           threadId: m.threadId,
           to: header(m, 'Reply-To') || header(m, 'From'),

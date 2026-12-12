@@ -43,6 +43,9 @@
         <button role="tab" data-view="all" aria-selected="false">すべて</button>
       </nav>
       <div id="filters" class="filters"></div>
+      <div id="bulk" class="bulk" hidden>
+        <button id="bulk-ignore" type="button" class="ghost"></button>
+      </div>
       <p id="notice" class="notice" hidden></p>
       <p id="install-hint" class="notice" hidden></p>
       <ul id="list" class="list"></ul>
@@ -65,6 +68,7 @@
       <p class="text"></p>
       <div class="item-foot">
         <span class="state"></span>
+        <span class="account" hidden></span>
         <a class="open-link" target="_blank" rel="noopener noreferrer">元の投稿を開く ↗</a>
       </div>
       <p class="sent-reply" hidden></p>

@@ -13,8 +13,15 @@ export interface YorisoiDeps {
   notifiers: Notifier[];
   store: MentionStore;
   autoReply: AutoReplyConfig;
+  /** この日数より古いものは保存から消し、取り込みもしない（未設定ならずっと残す） */
+  keepDays?: number;
   log?: (line: string) => void;
 }
+
+const DAY = 24 * 3600 * 1000;
+
+/** サービス名（2つ目以降のアカウントは「gmail:2」のように区別を付ける） */
+const accountName = (x: { platform: string; account?: string }) => (x.account ? `${x.platform}:${x.account}` : x.platform);
 
 /** 集約 → 保存 → 通知 → （ルールがあれば）自動返信 をまとめて行う本体。 */
 export class Yorisoi {
@@ -26,9 +33,9 @@ export class Yorisoi {
     this.log = deps.log ?? ((l) => console.error(l));
   }
 
-  private adapterFor(platform: string): SnsAdapter {
-    const a = this.deps.adapters.find((x) => x.platform === platform);
-    if (!a) throw new Error(`${platform} は設定されていません（.env を確認してください）`);
+  private adapterFor(m: { platform: string; account?: string }): SnsAdapter {
+    const a = this.deps.adapters.find((x) => x.platform === m.platform && (x.account ?? '') === (m.account ?? ''));
+    if (!a) throw new Error(`${accountName(m)} は設定されていません（.env を確認してください）`);
     return a;
   }
 
@@ -36,15 +43,23 @@ export class Yorisoi {
     const { store, adapters, notifiers } = this.deps;
     const result: SyncResult = { added: [], errors: [], autoReplies: [] };
     const firstSync = new Set<string>();
+    // 保存期間を過ぎたものを消す。取り込みの境目より1日余裕を持たせ、消した直後に取り込み直さないようにする
+    const now = Date.now();
+    const cutoff = this.deps.keepDays ? new Date(now - this.deps.keepDays * DAY).toISOString() : '';
+    if (this.deps.keepDays) store.prune(new Date(now - (this.deps.keepDays + 1) * DAY));
+    const known = (id: string) => store.get(id) !== undefined;
 
     for (const adapter of adapters) {
       // 初回は過去の分をまとめて取り込むだけにし、自動返信の対象にしない
-      if (store.list().every((m) => m.platform !== adapter.platform)) firstSync.add(adapter.platform);
+      const key = accountName(adapter);
+      if (store.list().every((m) => accountName(m) !== key)) firstSync.add(key);
       try {
-        result.added.push(...store.addNew(await adapter.fetchMentions()));
+        // 保存期間より古いものは取り込まない（消したものをまた「新着」として通知しないため）
+        const fetched = (await adapter.fetchMentions({ known })).filter((m) => m.createdAt >= cutoff);
+        result.added.push(...store.addNew(fetched));
       } catch (err) {
         // 1つのSNSが落ちても他のSNSは続ける
-        result.errors.push({ platform: adapter.platform, error: (err as Error).message });
+        result.errors.push({ platform: key, error: (err as Error).message });
       }
     }
     result.added.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -72,7 +87,9 @@ export class Yorisoi {
     const cfg = this.deps.autoReply;
     if (!cfg.enabled || cfg.rules.length === 0) return;
     for (const m of result.added) {
-      if (firstSync.has(m.platform)) continue;
+      if (firstSync.has(accountName(m))) continue;
+      // 古いメッセージにいまさら自動で返信しない（取り込む範囲を広げたときなどの事故を防ぐ）
+      if (Date.now() - new Date(m.createdAt).getTime() > DAY) continue;
       if (m.canReply === false) continue;
       const rule = matchRule(m, cfg.rules);
       if (!rule) continue;
@@ -98,7 +115,7 @@ export class Yorisoi {
     if (!text.trim()) throw new Error('返信文が空です');
     if (m.canReply === false) throw new Error('これは Yorisoi から返信できません。元のサービスで返信してください');
     if (m.status === 'replied' && by === 'rule') throw new Error('すでに返信済みです');
-    await this.adapterFor(m.platform).reply(m, text);
+    await this.adapterFor(m).reply(m, text);
     store.recordReply(m.id, text, by);
     return m;
   }

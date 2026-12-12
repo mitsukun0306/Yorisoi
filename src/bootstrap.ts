@@ -1,4 +1,4 @@
-import { buildAdapters, buildNotifiers, loadAutoReply } from './config.ts';
+import { buildAdapters, buildNotifiers, keepDays, loadAutoReply } from './config.ts';
 import { MentionStore } from './core/store.ts';
 import { Yorisoi } from './core/yorisoi.ts';
 import type { Notifier } from './core/types.ts';
@@ -14,6 +14,7 @@ export async function bootstrap(env: Env, extraNotifiers: Notifier[] = []) {
     adapters,
     notifiers: [...buildNotifiers(env), ...extraNotifiers],
     store,
+    keepDays: keepDays(env),
     autoReply: await loadAutoReply(env.YORISOI_AUTO_REPLY_FILE || 'auto-reply.json'),
   });
   return { app, store, adapters };

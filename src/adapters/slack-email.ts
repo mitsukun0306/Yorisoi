@@ -1,4 +1,4 @@
-import type { Mention, SnsAdapter } from '../core/types.ts';
+import type { FetchOptions, Mention, SnsAdapter } from '../core/types.ts';
 import { header, messageBody, parseAddress, type GmailAdapter } from './gmail.ts';
 
 /**
@@ -10,7 +10,7 @@ import { header, messageBody, parseAddress, type GmailAdapter } from './gmail.ts
  * - Slack はメールへの返信を受け付けないので、Yorisoi からは返信できない。「Slackで開く」から返信する。
  * - Slack は通知をまとめて1通のメールにすることがあるため、1通のメールを1件として扱う。
  */
-export const DEFAULT_SLACK_EMAIL_QUERY = 'from:notification@slack.com newer_than:14d';
+export const DEFAULT_SLACK_EMAIL_QUERY = 'from:notification@slack.com';
 
 const SLACK_LINK = /https:\/\/[a-z0-9-]+\.slack\.com\/(?:archives|app_redirect|messages)\/[^\s"'<>)\]]+/i;
 
@@ -50,27 +50,33 @@ export class SlackEmailAdapter implements SnsAdapter {
   private readonly gmail: GmailAdapter;
   private readonly query: string;
   private readonly maxResults: number;
+  readonly account?: string;
 
   constructor(gmail: GmailAdapter, query = DEFAULT_SLACK_EMAIL_QUERY, maxResults = 20) {
     this.gmail = gmail;
+    this.account = gmail.account;
     this.query = query;
     this.maxResults = maxResults;
   }
 
-  async fetchMentions(): Promise<Mention[]> {
-    const messages = await this.gmail.search(this.query, this.maxResults, 'full');
+  async fetchMentions(options: FetchOptions = {}): Promise<Mention[]> {
+    const prefix = `slack:${this.gmail.idPrefix('email')}`;
+    const label = await this.gmail.accountLabel();
+    const messages = await this.gmail.search(this.query, this.maxResults, 'full', (id) => options.known?.(prefix + id) ?? false);
     return messages.map((m) => {
       const subject = header(m, 'Subject');
       const body = messageBody(m);
       const link = body.match(SLACK_LINK)?.[0]?.replace(/&amp;/g, '&');
       const summary = plain(body).slice(0, 400) || m.snippet;
       return {
-        id: `slack:email:${m.id}`,
+        id: prefix + m.id,
         platform: 'slack',
         author: authorFromSubject(subject) ?? parseAddress(header(m, 'From')).name ?? 'Slack',
         text: subject ? `【${subject.replace(/^\[Slack\]\s*/i, '')}】${summary}` : summary,
-        url: link ?? `https://mail.google.com/mail/u/0/#all/${m.threadId}`,
+        url: link ?? this.gmail.threadUrl(m.threadId, label),
         createdAt: new Date(Number(m.internalDate)).toISOString(),
+        ...(this.account ? { account: this.account } : {}),
+        ...(label ? { accountLabel: label } : {}),
         replyRef: { kind: 'email' },
         canReply: false,
       } satisfies Mention;

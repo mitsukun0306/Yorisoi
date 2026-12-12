@@ -58,7 +58,7 @@ function renderFilters() {
     b.type = 'button';
     b.textContent = p ? LABEL[p] ?? p : 'すべてのサービス';
     b.setAttribute('aria-pressed', String(state.platform === p));
-    b.onclick = () => { state.platform = p; render(); };
+    b.onclick = () => { state.platform = p; bulk.armed = false; render(); };
     box.append(b);
   }
 }
@@ -76,6 +76,12 @@ function renderItem(m) {
   time.title = new Date(m.createdAt).toLocaleString('ja-JP');
   li.querySelector('.text').textContent = m.text;
 
+  if (m.accountLabel) {
+    // 複数のアカウントをつないでいるときは、どのアカウントに届いたものかを出す
+    const acc = li.querySelector('.account');
+    acc.textContent = `宛先: ${m.accountLabel}`;
+    acc.hidden = false;
+  }
   const st = li.querySelector('.state');
   st.textContent = STATUS[m.status] ?? m.status;
   st.dataset.status = m.status;
@@ -168,9 +174,41 @@ function render() {
     .filter((m) => state.view === 'all' || isOpen(m))
     .filter((m) => !state.platform || m.platform === state.platform);
   $('list').replaceChildren(...items.map(renderItem));
+  renderBulk(items.filter(isOpen));
   $('empty').hidden = items.length > 0;
   $('empty').querySelector('.empty-title').textContent =
     state.view === 'all' ? 'まだメッセージはありません' : '未返信のメッセージはありません';
+}
+
+// 「表示中をすべて対応不要」。押し間違いを防ぐため、2回押して初めて実行する
+const bulk = { armed: false, timer: null };
+function renderBulk(openItems) {
+  const btn = $('bulk-ignore');
+  $('bulk').hidden = state.view !== 'open' || openItems.length < 2;
+  const scope = state.platform ? `${LABEL[state.platform] ?? state.platform}の` : '表示中の';
+  btn.textContent = bulk.armed
+    ? `${openItems.length} 件を対応不要にします。もう一度押すと実行`
+    : `${scope} ${openItems.length} 件をすべて対応不要にする`;
+  btn.classList.toggle('danger', bulk.armed);
+  btn.onclick = async () => {
+    clearTimeout(bulk.timer);
+    if (!bulk.armed) {
+      bulk.armed = true;
+      bulk.timer = setTimeout(() => { bulk.armed = false; render(); }, 5000);
+      return render();
+    }
+    bulk.armed = false;
+    btn.disabled = true;
+    try {
+      const { count } = await api('/api/mentions/bulk-ignore', { method: 'POST', body: JSON.stringify({ ids: openItems.map((m) => m.id) }) });
+      await load();
+      toast(`${count} 件を対応不要にしました（「すべて」から元に戻せます）`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
 }
 
 async function load() {
@@ -279,7 +317,7 @@ function setupNotifications() {
   };
 }
 
-document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => { state.view = b.dataset.view; render(); }));
+document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => { state.view = b.dataset.view; bulk.armed = false; render(); }));
 $('sync-btn').onclick = sync;
 $('token-form').onsubmit = (e) => {
   e.preventDefault();

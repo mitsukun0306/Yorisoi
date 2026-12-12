@@ -70,6 +70,19 @@ export class MentionStore {
     m.status = status;
   }
 
+  /** 指定した日時より古いものを消し、消した件数を返す。 */
+  prune(before: Date): number {
+    const cutoff = before.toISOString();
+    let removed = 0;
+    for (const [id, m] of Object.entries(this.data.mentions)) {
+      if (m.createdAt < cutoff) {
+        delete this.data.mentions[id];
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   recordReply(id: string, text: string, by: 'manual' | 'rule', now = new Date()): void {
     const m = this.data.mentions[id];
     if (!m) throw new Error(`メンションが見つかりません: ${id}`);
