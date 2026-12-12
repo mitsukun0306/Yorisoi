@@ -3,7 +3,7 @@ const LABEL = { instagram: 'Instagram', gmail: 'Gmail', slack: 'Slack', mock: '�
 const STATUS = { new: '未返信', notified: '未返信', replied: '返信済み', ignored: '対応不要' };
 
 const $ = (id) => document.getElementById(id);
-const state = { view: 'open', platform: null, mentions: [], platforms: [] };
+const state = { view: 'open', platform: null, mentions: [], platforms: [], push: false, pushOn: false };
 
 const storage = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -177,6 +177,7 @@ async function load() {
   const [{ mentions }, status] = await Promise.all([api('/api/mentions?status=all'), api('/api/status')]);
   state.mentions = mentions;
   state.platforms = status.platforms;
+  state.push = Boolean(status.push);
   const notice = $('notice');
   notice.hidden = status.platforms.length > 0;
   notice.textContent = 'まだサービスがつながっていません。.env にキーを設定すると、ここにメッセージが集まります。';
@@ -207,7 +208,8 @@ function listenForNew() {
     const mentions = JSON.parse(e.data);
     load().catch(() => {});
     toast(`${mentions.length} 件の新着があります`);
-    if ('Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
+    // プッシュ通知が有効なら通知はサーバーから届くので、ここでは出さない（二重になるため）
+    if (!state.pushOn && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
       const first = mentions[0];
       const body = mentions.length === 1
         ? `${first.authorName || first.author}: ${first.text.slice(0, 80)}`
@@ -219,14 +221,61 @@ function listenForNew() {
   });
 }
 
-function setupNotifyButton() {
+const keyBytes = (b64u) => Uint8Array.from(atob(b64u.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+// アプリを閉じていても届く通知（プッシュ）に、この端末を登録する。使えない環境では false を返す
+async function enablePush() {
+  if (!state.push || !('serviceWorker' in navigator) || !('PushManager' in window)) return false;
+  const reg = await navigator.serviceWorker.ready;
+  const { publicKey } = await api('/api/push/key');
+  const key = keyBytes(publicKey);
+  let sub = await reg.pushManager.getSubscription();
+  const current = sub?.options.applicationServerKey;
+  // サーバーの鍵が変わっていたら（置き場所を移した等）登録し直す
+  if (sub && current && !sameBytes(new Uint8Array(current), key)) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub.toJSON(), origin: location.origin }) });
+  state.pushOn = true;
+  return true;
+}
+
+function setupNotifications() {
   const btn = $('notify-btn');
-  if (!('Notification' in window) || Notification.permission !== 'default') return;
+  if (!('Notification' in window)) {
+    // iPhone は、ホーム画面に追加したアプリの中でしか通知を使えない
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (ios && !installed) {
+      $('install-hint').textContent = '通知を受け取るには、共有ボタンから「ホーム画面に追加」を選び、追加された Yorisoi のアイコンから開いてください。';
+      $('install-hint').hidden = false;
+    }
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    // 許可済みなら、開くたびに登録を確かめ直す（サーバー側の登録が消えていても元に戻る）
+    enablePush().catch(() => {});
+    return;
+  }
+  if (Notification.permission !== 'default') return;
   btn.hidden = false;
   btn.onclick = async () => {
     const result = await Notification.requestPermission();
     btn.hidden = true;
-    toast(result === 'granted' ? '新着を通知でお知らせします' : '通知はオフのままです');
+    if (result !== 'granted') return toast('通知はオフのままです');
+    try {
+      if (await enablePush()) {
+        await api('/api/push/test', { method: 'POST', body: '{}' });
+        toast('通知をオンにしました。テストの通知を送りました');
+      } else {
+        toast('新着を通知でお知らせします（この端末では、アプリを開いている間だけ届きます）');
+      }
+    } catch (err) {
+      toast(`通知を設定できませんでした: ${err.message}`, true);
+    }
   };
 }
 
@@ -240,7 +289,6 @@ $('token-form').onsubmit = (e) => {
 setInterval(render, 60_000); // 「○分前」を更新
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-setupNotifyButton();
 load()
-  .then(listenForNew)
+  .then(() => { setupNotifications(); listenForNew(); })
   .catch((err) => { if (!$('token-gate').hidden) return; toast(err.message, true); });

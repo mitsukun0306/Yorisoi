@@ -1,0 +1,37 @@
+# Render（クラウド）で Yorisoi を常時動かすための設定。手順は CLOUD.md を参照。
+# 費用の目安: 本体 月7ドル + 保存用ディスク1GB 月0.25ドル（無料プランは15分で止まり、データも消えるため使えません）
+services:
+  - type: web
+    name: yorisoi
+    runtime: node
+    plan: 0.5c-512mb
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: node src/cli.ts serve --host 0.0.0.0
+    healthCheckPath: /healthz
+    disk:
+      name: yorisoi-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      # 受信箱・通知の届け先・自動返信ルールは、消えないディスクに置く
+      - key: YORISOI_DATA_FILE
+        value: /var/data/mentions.json
+      - key: YORISOI_AUTO_REPLY_FILE
+        value: /var/data/auto-reply.json
+      # 合言葉は Render が長いランダムな文字列を自動で作る（Dashboard の Environment で確認できる）
+      - key: YORISOI_ACCESS_TOKEN
+        generateValue: true
+      # ここから下は、作成時に Dashboard で自分の値を入れる（使わないものは空のままでよい）
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      - key: SLACK_VIA_GMAIL
+        sync: false
+      - key: SLACK_USER_TOKEN
+        sync: false
+      - key: INSTAGRAM_ACCESS_TOKEN
+        sync: false

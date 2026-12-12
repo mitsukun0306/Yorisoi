@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { bootstrap } from './bootstrap.ts';
 import { formatMention } from './core/format.ts';
 import type { SyncResult } from './core/yorisoi.ts';
+import { dirname, join } from 'node:path';
 import { InAppNotifier } from './notifiers/in-app.ts';
+import { PushNotifier } from './notifiers/push.ts';
 import { createAppServer } from './server.ts';
 
 const HELP = `Yorisoi — SNSの返信・メンションをまとめて通知し、指示どおりに返信します
@@ -20,6 +22,9 @@ const HELP = `Yorisoi — SNSの返信・メンションをまとめて通知し
 ID は一覧に出るものを前方一致で短く指定できます。
 設定は .env（.env.example を参照）と auto-reply.json（auto-reply.example.json を参照）です。`;
 
+/** ほかの端末から開けるようにするときの、合言葉の最短の長さ */
+const MIN_TOKEN_LENGTH = 16;
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -27,8 +32,9 @@ async function main(argv: string[]): Promise<number> {
     options: {
       all: { type: 'boolean', default: false },
       interval: { type: 'string', default: '300' },
-      port: { type: 'string', default: '3000' },
-      host: { type: 'string', default: '127.0.0.1' },
+      // クラウド（Renderなど）は PORT でポートを指定してくる
+      port: { type: 'string', default: process.env.PORT || '3000' },
+      host: { type: 'string', default: process.env.YORISOI_HOST || '127.0.0.1' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -40,7 +46,13 @@ async function main(argv: string[]): Promise<number> {
 
   const env = process.env;
   const inApp = new InAppNotifier();
-  const { app, store, adapters } = await bootstrap(env, command === 'serve' ? [inApp] : []);
+  // 閉じていても届く通知。鍵と届け先は、受信箱のデータと同じフォルダに保存する
+  const push = new PushNotifier({
+    path: env.YORISOI_PUSH_FILE || join(dirname(env.YORISOI_DATA_FILE || 'data/mentions.json'), 'push.json'),
+    subject: env.YORISOI_PUSH_SUBJECT || env.RENDER_EXTERNAL_URL || undefined,
+  });
+  if (command === 'serve') await push.load();
+  const { app, store, adapters } = await bootstrap(env, command === 'serve' ? [inApp, push] : []);
 
   switch (command) {
     case 'serve': {
@@ -49,10 +61,16 @@ async function main(argv: string[]): Promise<number> {
       if (values.host !== '127.0.0.1' && values.host !== 'localhost' && !env.YORISOI_ACCESS_TOKEN) {
         throw new Error('ほかの端末から開けるようにするときは、.env に YORISOI_ACCESS_TOKEN（合言葉）を設定してください');
       }
+      const local = values.host === '127.0.0.1' || values.host === 'localhost';
+      if (!local && (env.YORISOI_ACCESS_TOKEN ?? '').length < MIN_TOKEN_LENGTH) {
+        // 合言葉が受信箱と返信を守る唯一の鍵なので、総当たりで破られない長さを求める
+        throw new Error(`YORISOI_ACCESS_TOKEN（合言葉）は${MIN_TOKEN_LENGTH}文字以上にしてください（推測されにくい、ランダムな文字列がおすすめです）`);
+      }
       const server = createAppServer({
         app,
         store,
         inApp,
+        push,
         accessToken: env.YORISOI_ACCESS_TOKEN || undefined,
         platforms: adapters.map((a) => a.platform),
         publicDir: fileURLToPath(new URL('../public/', import.meta.url)),

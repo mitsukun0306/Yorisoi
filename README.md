@@ -17,15 +17,17 @@ npm start              # http://localhost:3000 を開く
 
 - 受信箱に全サービスの未返信がまとまり、サービスごとに絞り込めます。
 - 各メッセージの下の欄から、そのまま元のサービスに返信できます（Ctrl/⌘+Enter でも送信）。「対応不要」で一覧から外せます。
-- 起動中は5分ごと（`--interval` 秒で変更可）に新着を確認し、画面に即時反映します。「通知をオン」にすると、ブラウザの通知でも知らせます。
+- 起動中は5分ごと（`--interval` 秒で変更可）に新着を確認し、画面に即時反映します。「通知をオン」にすると、アプリを閉じていても通知が届きます（プッシュ通知。https で開いている場合。iPhone はホーム画面に追加したアプリから）。
 - スマホでは、ブラウザの「ホーム画面に追加」でアプリのように使えます。
 - APIキー無しで画面を試すには `.env` に `YORISOI_MOCK=1` を入れます（サンプルが表示され、返信は実際には送られません）。
 
 ### スマホから使うとき
 
 初期状態では、起動したPC（`127.0.0.1`）からしか開けません。スマホから開くには、`.env` に合言葉
-`YORISOI_ACCESS_TOKEN` を設定し、`npm start -- --host 0.0.0.0` で起動します（合言葉が無いと起動しません）。
+`YORISOI_ACCESS_TOKEN`（16文字以上）を設定し、`npm start -- --host 0.0.0.0` で起動します（合言葉が無い・短いと起動しません）。
 外出先から使う場合は、Tailscale などの自分専用ネットワーク経由にするのがおすすめです。
+
+PCを消していても動かし続けたい場合は、クラウドに置けます。手順は [CLOUD.md](CLOUD.md) を参照してください。
 
 | サービス | 集めるもの | 返信 | 使う公式API |
 | --- | --- | --- | --- |
@@ -91,7 +93,9 @@ src/
     rules.ts          自動返信ルール
     types.ts          共通の型（SnsAdapter / Notifier）
   adapters/           サービスごとの取得と返信（instagram / gmail / slack / mock）
-  notifiers/          通知先（in-app / console / slack / webhook）
+  notifiers/          通知先（in-app / push / console / slack / webhook）
+  push/webpush.ts     プッシュ通知の暗号化と送信（Web Push）
+render.yaml           クラウド（Render）で動かすための設定
 public/               アプリの画面（HTML/CSS/JS、外部ライブラリなし）
 test/                 node:test によるテスト（APIは偽のfetchで置き換え）
 ```
