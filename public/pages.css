@@ -1,0 +1,9 @@
+.doc { max-width: 720px; margin: 0 auto; padding: 16px 20px 48px; line-height: 1.8; }
+.doc h2 { font-size: 24px; margin: 16px 0 8px; }
+.doc h3 { font-size: 17px; margin: 28px 0 6px; }
+.doc p, .doc ul { margin: 8px 0; }
+.doc ul { padding-left: 1.4em; }
+.doc a { color: var(--accent); }
+.doc a.button { color: var(--accent-text); display: inline-block; margin-top: 16px; text-decoration: none; }
+.doc-date { color: var(--muted); font-size: 14px; }
+.doc-nav { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px; }

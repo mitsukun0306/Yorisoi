@@ -187,3 +187,17 @@ test('アプリ: まとめて対応不要にできる（未返信のものだけ
   assert.equal(s.store.get('slack:C1:3.0')?.status, 'replied');
   assert.equal((await post(`${s.base}/api/mentions/bulk-ignore`, {})).status, 400);
 });
+
+test('アプリ: 紹介・プライバシーポリシー・利用規約は、合言葉なしで読める', async (t) => {
+  const s = await start('secret');
+  t.after(s.close);
+  for (const [path, word] of [['/about', 'gmail.readonly'], ['/privacy', 'Limited Use'], ['/terms', '利用規約']]) {
+    const res = await fetch(`${s.base}${path}`);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get('content-type') ?? '', /text\/html/);
+    assert.ok((await res.text()).includes(word), path);
+  }
+  // 紹介ページからポリシーへ、同じURLでリンクしている（Google の同意画面に登録するURLと揃える）
+  assert.match(await (await fetch(`${s.base}/about`)).text(), /href="\/privacy"/);
+  assert.equal((await fetch(`${s.base}/api/mentions`)).status, 401);
+});

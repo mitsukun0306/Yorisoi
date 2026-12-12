@@ -37,6 +37,12 @@ const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
+const PUBLIC_PAGES: Record<string, string> = {
+  '/about': 'about.html',
+  '/privacy': 'privacy.html',
+  '/terms': 'terms.html',
+};
+
 class HttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -182,7 +188,9 @@ export function createAppServer(deps: ServerDeps): Server {
   };
 
   const serveStatic = async (res: ServerResponse, url: URL): Promise<void> => {
-    const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    // 紹介・プライバシーポリシー・利用規約は、合言葉なしで誰でも読める公開ページ（/about などの短いURLで開ける）
+    const page = PUBLIC_PAGES[url.pathname];
+    const rel = page ?? (url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
     const file = normalize(join(deps.publicDir, rel));
     if (!file.startsWith(normalize(deps.publicDir))) throw new HttpError(404, '見つかりません');
     try {
