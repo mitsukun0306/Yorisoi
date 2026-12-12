@@ -1,4 +1,5 @@
 import type { FetchOptions, Mention, SnsAdapter } from '../core/types.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { requestJson, type FetchFn } from './http.ts';
 
 /**
@@ -23,6 +24,8 @@ export interface GmailConfig {
   account?: string;
   /** true なら、どのアドレス宛てかをメッセージに付ける（複数アカウントをつないだとき） */
   showAccount?: boolean;
+  /** 「使いすぎ」と言われたときに待つ時間（ミリ秒）。待って同じ回数だけやり直す。テストでは短くする */
+  retryWaitsMs?: number[];
   /** テスト用 */
   apiBase?: string;
   tokenUrl?: string;
@@ -86,6 +89,10 @@ export function buildReplyMime(opts: { to: string; subject: string; messageId: s
     Buffer.from(opts.text).toString('base64'),
   ].join('\r\n');
 }
+
+/** この件数を超えて取るときは、1通ごとに少し待つ */
+const PACE_FROM = 20;
+const PACE_MS = 100;
 
 export class GmailAdapter implements SnsAdapter {
   readonly platform = 'gmail' as const;
@@ -151,9 +158,20 @@ export class GmailAdapter implements SnsAdapter {
   }
 
   private async get<T>(path: string): Promise<T> {
-    return requestJson<T>(this.fetchFn, `${this.base}${path}`, {
-      headers: { Authorization: `Bearer ${await this.accessToken()}` },
-    });
+    // Gmail には「1分あたりの利用量」の上限がある。超えたと言われたら、少し待ってやり直す
+    const waits = this.config.retryWaitsMs ?? [5_000, 20_000, 40_000];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await requestJson<T>(this.fetchFn, `${this.base}${path}`, {
+          headers: { Authorization: `Bearer ${await this.accessToken()}` },
+        });
+      } catch (err) {
+        const message = (err as Error).message;
+        const limited = /^HTTP 429 /.test(message) || (/^HTTP 403 /.test(message) && /quota|rate ?limit/i.test(message));
+        if (!limited || attempt >= waits.length) throw err;
+        await sleep(waits[attempt]);
+      }
+    }
   }
 
   /** Gmail を検索して、当たったメールを取ってくる（Slack通知メールの取り込みでも使う）。 */
@@ -184,10 +202,11 @@ export class GmailAdapter implements SnsAdapter {
     const worker = async () => {
       for (let i = next++; i < wanted.length; i = next++) {
         out[i] = await this.get<GmailMessage>(`/messages/${wanted[i]}?format=${format}${format === 'metadata' ? `&${meta}` : ''}`);
+        // Gmail の利用量の上限（1分あたり）を超えないよう、間を空ける（全体で1秒に20通ほど）
+        if (wanted.length > PACE_FROM) await sleep(PACE_MS);
       }
     };
-    // 件数が多いと時間がかかるので、少しだけ並行して取る
-    await Promise.all(Array.from({ length: Math.min(5, wanted.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(2, wanted.length) }, worker));
     return out;
   }
 
