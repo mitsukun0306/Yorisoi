@@ -47,7 +47,7 @@ export class Yorisoi {
     const now = Date.now();
     const cutoff = this.deps.keepDays ? new Date(now - this.deps.keepDays * DAY).toISOString() : '';
     if (this.deps.keepDays) store.prune(new Date(now - (this.deps.keepDays + 1) * DAY));
-    const known = (id: string) => store.get(id) !== undefined;
+    const known = (id: string) => store.has(id);
 
     for (const adapter of adapters) {
       // 初回は過去の分をまとめて取り込むだけにし、自動返信の対象にしない

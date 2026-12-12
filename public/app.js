@@ -156,6 +156,8 @@ async function act(m, action, body) {
     method: 'POST',
     body: JSON.stringify(body ?? {}),
   });
+  // 対応不要にすると、上限を超えた古い「対応不要」がサーバー側で削除されるので、一覧を取り直す
+  if (action === 'ignore' || !mention) return load();
   state.mentions = state.mentions.map((x) => (x.id === mention.id ? mention : x));
   render();
 }
@@ -202,7 +204,7 @@ function renderBulk(openItems) {
     try {
       const { count } = await api('/api/mentions/bulk-ignore', { method: 'POST', body: JSON.stringify({ ids: openItems.map((m) => m.id) }) });
       await load();
-      toast(`${count} 件を対応不要にしました（「すべて」から元に戻せます）`);
+      toast(`${count} 件を対応不要にしました（直近50件は「すべて」から元に戻せます）`);
     } catch (err) {
       toast(err.message, true);
     } finally {

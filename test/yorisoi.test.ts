@@ -190,3 +190,50 @@ test('同期: 保存済みかどうかをアダプタに伝える（取り直し
   await app.sync();
   assert.deepEqual(seen, [false, true]);
 });
+
+test('対応不要: 直近の分だけ残して削除し、削除したものは取り込み直さない', async () => {
+  const path = await tempFile();
+  const store = new MentionStore(path, { keepIgnored: 2 });
+  const all = ['a', 'b', 'c', 'd'].map((id, i) => mention(id, 'x', id, daysAgo(10 - i)));
+  const adapter = new MockAdapter(all);
+  const notifier = new RecordingNotifier();
+  const app = new Yorisoi({ adapters: [adapter], notifiers: [notifier], store, autoReply: DEFAULT_AUTO_REPLY, keepDays: 62, log: () => {} });
+  await app.sync();
+
+  // d → a → b の順に対応不要にする。残るのは「新しく対応不要にした」a と b
+  store.setStatus('mock:d', 'ignored', new Date('2026-12-01T00:00:00Z'));
+  store.setStatus('mock:a', 'ignored', new Date('2026-12-02T00:00:00Z'));
+  store.setStatus('mock:b', 'ignored', new Date('2026-12-03T00:00:00Z'));
+  await store.save();
+  assert.deepEqual(store.list().map((m) => m.id).sort(), ['mock:a', 'mock:b', 'mock:c']);
+  assert.equal(store.has('mock:d'), true, '削除したことは覚えている');
+
+  const r = await app.sync();
+  assert.equal(r.added.length, 0, '削除したものを新着として取り込み直さない');
+  assert.equal(notifier.batches.length, 1);
+
+  // 再起動しても覚えている。未返信・返信済みは何件あっても消さない
+  const again = new MentionStore(path, { keepIgnored: 2 });
+  await again.load();
+  assert.deepEqual(again.addNew(all), []);
+  assert.equal(again.get('mock:c')?.status, 'notified');
+
+  // 上限なし（未設定）なら消さない
+  const unlimited = new MentionStore(await tempFile());
+  unlimited.addNew(all);
+  for (const m of all) unlimited.setStatus(m.id, 'ignored');
+  await unlimited.save();
+  assert.equal(unlimited.list().length, 4);
+});
+
+test('対応不要: 削除の覚え書きは、取り込みの対象期間を過ぎたら片づける', async () => {
+  const store = new MentionStore(await tempFile(), { keepIgnored: 0 });
+  store.addNew([mention('old', 'x', '古い', daysAgo(80)), mention('new', 'y', '新しい', daysAgo(5))]);
+  store.setStatus('mock:old', 'ignored');
+  store.setStatus('mock:new', 'ignored');
+  await store.save();
+  assert.equal(store.list().length, 0);
+  store.prune(new Date(Date.now() - 63 * 86_400_000));
+  assert.equal(store.has('mock:old'), false);
+  assert.equal(store.has('mock:new'), true);
+});
