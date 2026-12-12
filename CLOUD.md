@@ -32,6 +32,9 @@ PCを消していても Yorisoi が動き続け、スマホのホーム画面の
 
 ## 運用のメモ
 
+- Render の記録（Logs）には新着の件数だけが残り、差出人や本文は残しません。
+- Gmail のアカウントを追加するときは、PCで `npm.cmd run auth:gmail -- 2` を実行し、.env にできた `GMAIL_REFRESH_TOKEN_2` の値を Render の **Environment** に同じ名前で追加します（[SETUP.md](SETUP.md) 参照）。
+- メッセージは約2か月（62日）分を集めて残し、それより古いものは自動で消えます（`YORISOI_KEEP_DAYS` で変更可）。
 - 新着の確認は5分おきです。通知は最大5分ほど遅れます。
 - `main` ブランチを更新すると、自動で新しい版に入れ替わります。
 - PCの受信箱データ（`data/mentions.json`）は引き継がれません。クラウド側は最初の確認で改めて集め直します。

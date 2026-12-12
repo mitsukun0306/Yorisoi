@@ -10,6 +10,9 @@ import { updateEnvFile } from '../env-file.ts';
  * 使い方: .env に GMAIL_CLIENT_ID と GMAIL_CLIENT_SECRET を入れてから `npm run auth:gmail`。
  * ブラウザでGoogleの同意画面が開くので、許可すると .env の GMAIL_REFRESH_TOKEN が自動で埋まる。
  * トークンは画面にもチャットにも出さない。
+ *
+ * 2つ目以降のアカウントは `npm run auth:gmail -- 2` のように番号を付ける（GMAIL_REFRESH_TOKEN_2 に入る）。
+ * ブラウザでは、つなぎたいほうの Google アカウントを選ぶ。
  */
 const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'];
 
@@ -28,8 +31,11 @@ function openBrowser(url: string): void {
 }
 
 async function main(): Promise<void> {
-  const clientId = process.env.GMAIL_CLIENT_ID;
-  const clientSecret = process.env.GMAIL_CLIENT_SECRET;
+  const account = process.argv[2] ?? '';
+  if (account && !/^[A-Za-z0-9]+$/.test(account)) throw new Error('アカウントの番号は半角の英数字にしてください（例: npm run auth:gmail -- 2）');
+  const tail = account && account !== '1' ? `_${account}` : '';
+  const clientId = process.env[`GMAIL_CLIENT_ID${tail}`] || process.env.GMAIL_CLIENT_ID;
+  const clientSecret = process.env[`GMAIL_CLIENT_SECRET${tail}`] || process.env.GMAIL_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
     throw new Error('.env に GMAIL_CLIENT_ID と GMAIL_CLIENT_SECRET を入れてから実行してください');
   }
@@ -68,7 +74,8 @@ async function main(): Promise<void> {
         response_type: 'code',
         scope: SCOPES.join(' '),
         access_type: 'offline',
-        prompt: 'consent',
+        // 複数アカウントをつなぐので、毎回どのアカウントかを選べるようにする
+        prompt: 'consent select_account',
         state,
         code_challenge: challenge,
         code_challenge_method: 'S256',
@@ -95,8 +102,8 @@ async function main(): Promise<void> {
   if (!res.ok || !body.refresh_token) {
     throw new Error(`トークンを取得できませんでした: ${body.error_description ?? body.error ?? res.status}`);
   }
-  await updateEnvFile('.env', { GMAIL_REFRESH_TOKEN: body.refresh_token });
-  console.log('✅ .env に GMAIL_REFRESH_TOKEN を保存しました。npm start で Yorisoi を起動できます。');
+  await updateEnvFile('.env', { [`GMAIL_REFRESH_TOKEN${tail}`]: body.refresh_token });
+  console.log(`✅ .env に GMAIL_REFRESH_TOKEN${tail} を保存しました。npm start で Yorisoi を起動できます。`);
 }
 
 main().catch((err) => {

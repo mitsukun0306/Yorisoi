@@ -41,6 +41,22 @@
    - 「Google はこのアプリを確認していません」と出たら「詳細」→「Yorisoi（安全ではないページ）に移動」
    - 終わると .env の `GMAIL_REFRESH_TOKEN` が自動で埋まります
 
+### Gmail のアカウントを追加する（2つ目以降）
+
+Gmail は複数のアカウントをつなげます。受信箱には全部まとめて並び、どのアドレス宛てかが表示されます。
+返信は、そのメールが届いたアカウントから送られます。
+
+1. 上の手順3の「対象」で、追加したい Gmail アドレスを **テストユーザーに追加** する
+   （公開ステータスを「本番環境」にしてあれば不要です）
+2. `npm.cmd run auth:gmail -- 2` を実行 → ブラウザで **追加したいほうのアカウント** を選んで許可
+   - 終わると .env に `GMAIL_REFRESH_TOKEN_2` が入ります。3つ目は `-- 3`（`GMAIL_REFRESH_TOKEN_3`）です
+3. Yorisoi を起動し直す
+   - クラウド（Render）で動かしている場合は、.env の `GMAIL_REFRESH_TOKEN_2` の値を
+     Render の Environment に同じ名前で追加して保存します（[CLOUD.md](CLOUD.md)）
+
+クライアントIDとシークレットは1つ目のものを使い回します。Slack の通知メールの取り込み
+（`SLACK_VIA_GMAIL=1`）は、つないだ全アカウントが対象になります。
+
 ## 2. Slack
 
 1. https://api.slack.com/apps →「Create New App」→「From a manifest」→ ワークスペースを選ぶ

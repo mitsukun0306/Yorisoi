@@ -175,3 +175,15 @@ test('アプリ: プッシュ通知の登録 → テスト送信 → 新着で�
   assert.equal((await post(`${s.base}/api/push/unsubscribe`, { endpoint: subscription.endpoint }, auth)).status, 200);
   assert.equal(s.push.count, 0);
 });
+
+test('アプリ: まとめて対応不要にできる（未返信のものだけ。知らないIDは無視）', async (t) => {
+  const s = await start();
+  t.after(s.close);
+  s.store.addNew([mention('2.0', '二つ目'), mention('3.0', '三つ目')]);
+  s.store.setStatus('slack:C1:3.0', 'replied');
+  const res = await post(`${s.base}/api/mentions/bulk-ignore`, { ids: ['slack:C1:2.0', 'slack:C1:3.0', 'nope', 5] });
+  assert.deepEqual(await res.json(), { count: 1 });
+  assert.equal(s.store.get('slack:C1:2.0')?.status, 'ignored');
+  assert.equal(s.store.get('slack:C1:3.0')?.status, 'replied');
+  assert.equal((await post(`${s.base}/api/mentions/bulk-ignore`, {})).status, 400);
+});

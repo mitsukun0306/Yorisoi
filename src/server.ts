@@ -54,7 +54,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 100_000) throw new HttpError(413, '大きすぎます');
+    if (raw.length > 1_000_000) throw new HttpError(413, '大きすぎます');
   }
   try {
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -126,6 +126,21 @@ export function createAppServer(deps: ServerDeps): Server {
       syncing ??= app.sync().finally(() => (syncing = undefined));
       const r = (await syncing) as Awaited<ReturnType<Yorisoi['sync']>>;
       return send(res, 200, { added: r.added.length, errors: r.errors, autoReplies: r.autoReplies });
+    }
+
+    if (path === '/api/mentions/bulk-ignore' && method === 'POST') {
+      // 画面に出ていたものをまとめて「対応不要」にする。未返信のものだけが対象
+      const { ids } = await readJson(req);
+      if (!Array.isArray(ids)) throw new HttpError(400, '対象が指定されていません');
+      let count = 0;
+      for (const id of ids) {
+        const m = typeof id === 'string' ? store.get(id) : undefined;
+        if (!m || (m.status !== 'new' && m.status !== 'notified')) continue;
+        store.setStatus(m.id, 'ignored');
+        count++;
+      }
+      if (count > 0) await store.save();
+      return send(res, 200, { count });
     }
 
     const action = path.match(/^\/api\/mentions\/([^/]+)\/(reply|ignore|reopen|done)$/);

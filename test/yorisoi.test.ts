@@ -16,6 +16,9 @@ const mention = (id: string, author: string, text: string, createdAt = '2026-11-
   replyRef: {},
 });
 
+const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+const recent = () => daysAgo(0.01);
+
 class RecordingNotifier implements Notifier {
   readonly name = 'rec';
   batches: Mention[][] = [];
@@ -114,7 +117,7 @@ test('自動返信: お試しモードでは送らずに予定だけ記録する
   const mentions = (adapter as unknown as { mentions: Mention[] }).mentions;
   mentions.push(mention('0', 'x', 'seed'));
   await app.sync();
-  mentions.push(mention('1', 'a', 'ありがとう'));
+  mentions.push(mention('1', 'a', 'ありがとう', recent()));
   const r = await app.sync();
   assert.equal(adapter.sent.length, 0);
   assert.equal(r.autoReplies[0].sent, false);
@@ -127,13 +130,63 @@ test('自動返信: 有効にするとルールに一致したものだけに返
   mentions.push(mention('0', 'x', 'ありがとう（初回取り込み分）'));
   await app.sync();
   assert.equal(adapter.sent.length, 0, '初回に取り込んだ過去分には返信しない');
-  mentions.push(mention('1', 'a', 'ありがとう'), mention('2', 'b', 'こんにちは'));
+  mentions.push(mention('1', 'a', 'ありがとう', recent()), mention('2', 'b', 'こんにちは', recent()), mention('3', 'c', 'ありがとう（3日前）', daysAgo(3)));
   await app.sync();
   assert.deepEqual(adapter.sent.map((s) => [s.mention.id, s.text]), [['mock:1', 'こちらこそ！']]);
   assert.equal(store.get('mock:1')?.reply?.by, 'rule');
   assert.equal(store.get('mock:2')?.status, 'notified');
+  assert.equal(store.get('mock:3')?.status, 'notified', '1日より古いものには自動で返信しない');
 });
 
 test('条件の無いルール（全員に返信）は受け付けない', () => {
   assert.throws(() => validateRules([{ name: 'all', reply: 'hi' }]), /from か contains/);
+});
+
+test('保存期間: 古いものは消し、取り込み直して「新着」にもしない', async () => {
+  const store = new MentionStore(await tempFile());
+  const adapter = new MockAdapter([mention('old', 'a', '古い', daysAgo(100)), mention('new', 'b', '新しい', daysAgo(10))]);
+  const notifier = new RecordingNotifier();
+  const app = new Yorisoi({ adapters: [adapter], notifiers: [notifier], store, autoReply: DEFAULT_AUTO_REPLY, keepDays: 62, log: () => {} });
+  store.addNew([mention('stored-old', 'c', '保存済みの古いもの', daysAgo(90)), mention('edge', 'd', '境目', daysAgo(62.5))]);
+
+  const r = await app.sync();
+  assert.deepEqual(r.added.map((m) => m.id), ['mock:new']);
+  assert.equal(store.get('mock:old'), undefined, '期間より古いものは取り込まない');
+  assert.equal(store.get('mock:stored-old'), undefined, '期間を過ぎた保存分は消す');
+  assert.ok(store.get('mock:edge'), '境目の1日は消さない（消してすぐ取り込み直すのを防ぐ）');
+  assert.equal((await app.sync()).added.length, 0);
+});
+
+test('複数アカウント: 返信は、そのメッセージが届いたアカウントから送る', async () => {
+  class Acc extends MockAdapter {
+    readonly account?: string;
+    constructor(mentions: Mention[], account?: string) {
+      super(mentions);
+      this.account = account;
+    }
+  }
+  const first = new Acc([mention('1', 'a', '1つ目宛て')]);
+  const second = new Acc([{ ...mention('2:1', 'b', '2つ目宛て'), account: '2' }], '2');
+  const { app } = await setup(DEFAULT_AUTO_REPLY, [first, second]);
+  await app.sync();
+  await app.sendReply('mock:2:1', '了解です');
+  await app.sendReply('mock:1', 'はい');
+  assert.deepEqual(second.sent.map((s) => s.text), ['了解です']);
+  assert.deepEqual(first.sent.map((s) => s.text), ['はい']);
+});
+
+test('同期: 保存済みかどうかをアダプタに伝える（取り直しを省くため）', async () => {
+  const seen: boolean[] = [];
+  const adapter: SnsAdapter = {
+    platform: 'mock',
+    async fetchMentions(options) {
+      seen.push(options?.known?.('mock:1') ?? false);
+      return [mention('1', 'a', 'x')];
+    },
+    async reply() {},
+  };
+  const { app } = await setup(DEFAULT_AUTO_REPLY, [adapter]);
+  await app.sync();
+  await app.sync();
+  assert.deepEqual(seen, [false, true]);
 });
