@@ -62,7 +62,9 @@ export function buildAdapters(env: Env): SnsAdapter[] {
 }
 
 export function buildNotifiers(env: Env): Notifier[] {
-  const notifiers: Notifier[] = [new ConsoleNotifier()];
+  // クラウド（Render は RENDER=true を設定する）では、メールの差出人や本文を記録に残さない
+  const summaryOnly = env.RENDER === 'true' || env.YORISOI_LOG_SUMMARY === '1';
+  const notifiers: Notifier[] = [new ConsoleNotifier(undefined, summaryOnly)];
   if (env.SLACK_BOT_TOKEN && env.SLACK_NOTIFY_USER_ID) {
     notifiers.push(new SlackNotifier({ botToken: env.SLACK_BOT_TOKEN, userId: env.SLACK_NOTIFY_USER_ID }));
   }

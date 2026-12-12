@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { ConsoleNotifier } from '../src/notifiers/console.ts';
 import { SlackNotifier } from '../src/notifiers/slack.ts';
 import { WebhookNotifier } from '../src/notifiers/webhook.ts';
 import type { Mention } from '../src/core/types.ts';
@@ -45,4 +46,16 @@ test('Webhook: Discord形式で送る', async () => {
   const { fetch, calls } = fakeFetch({ 'hook.test': {} });
   await new WebhookNotifier({ url: 'https://hook.test', format: 'discord' }, fetch).notify([m]);
   assert.match(JSON.parse(calls[0].body!).content, /taro@example.com/);
+});
+
+test('コンソール通知: クラウド向けの設定では、件数だけを出して中身は出さない', async () => {
+  const full: string[] = [];
+  await new ConsoleNotifier((l) => full.push(l)).notify([m]);
+  assert.match(full.join('\n'), /山田 太郎/);
+
+  const quiet: string[] = [];
+  await new ConsoleNotifier((l) => quiet.push(l), true).notify([m]);
+  assert.equal(quiet.length, 1);
+  assert.match(quiet[0], /1 件/);
+  assert.doesNotMatch(quiet.join('\n'), /山田|打ち合わせ|example\.com/);
 });
