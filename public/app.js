@@ -1,4 +1,6 @@
 // Yorisoi アプリの画面。外部ライブラリは使わない。
+import { initMoney } from './money.js';
+
 const LABEL = { instagram: 'Instagram', gmail: 'Gmail', slack: 'Slack', mock: 'テスト' };
 const STATUS = { new: '未返信', notified: '未返信', replied: '返信済み', ignored: '対応不要' };
 
@@ -27,7 +29,8 @@ async function api(path, options = {}) {
 
 function showGate() {
   $('token-gate').hidden = false;
-  $('inbox').hidden = true;
+  document.querySelectorAll('main > section[data-screen]').forEach((el) => (el.hidden = true));
+  $('bottom-nav').hidden = true;
 }
 
 function toast(message, isError = false) {
@@ -218,6 +221,7 @@ async function load() {
   state.mentions = mentions;
   state.platforms = status.platforms;
   state.push = Boolean(status.push);
+  setupScreens(Boolean(status.money));
   const notice = $('notice');
   notice.hidden = status.platforms.length > 0;
   notice.textContent = 'まだサービスがつながっていません。.env にキーを設定すると、ここにメッセージが集まります。';
@@ -317,6 +321,40 @@ function setupNotifications() {
       toast(`通知を設定できませんでした: ${err.message}`, true);
     }
   };
+}
+
+// 機能ごとのタブ（下のナビ）。機能を足すときは、index.html に <section data-screen="名前"> とナビのボタンを足し、
+// ここに「開いたときにすること」を登録する。どのタブを開いていたかは端末に覚えておく
+const money = initMoney({ api, toast });
+const SCREENS = {
+  inbox: {},
+  money: { onShow: () => money.show() },
+};
+function showScreen(name) {
+  if (!SCREENS[name] || SCREENS[name].disabled) name = 'inbox';
+  storage.set('yorisoi-screen', name);
+  document.querySelectorAll('main > section[data-screen]').forEach((el) => (el.hidden = el.dataset.screen !== name));
+  $('sync-btn').hidden = name !== 'inbox';
+  document.querySelectorAll('#bottom-nav button').forEach((b) => {
+    if (b.dataset.screen === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  window.scrollTo(0, 0);
+  SCREENS[name].onShow?.()?.catch((err) => toast(err.message, true));
+}
+function setupScreens(hasMoney) {
+  if (setupScreens.done) return;
+  setupScreens.done = true;
+  SCREENS.money.disabled = !hasMoney;
+  const buttons = [...document.querySelectorAll('#bottom-nav button')];
+  for (const b of buttons) {
+    b.hidden = Boolean(SCREENS[b.dataset.screen]?.disabled);
+    b.onclick = () => showScreen(b.dataset.screen);
+  }
+  // タブが1つしか無いときはナビを出さない
+  if (buttons.filter((b) => !b.hidden).length < 2) return;
+  $('bottom-nav').hidden = false;
+  document.body.classList.add('has-nav');
+  showScreen(storage.get('yorisoi-screen') || 'inbox');
 }
 
 document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => { state.view = b.dataset.view; bulk.armed = false; render(); }));

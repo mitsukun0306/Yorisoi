@@ -1,0 +1,274 @@
+// 「お金」タブ（資金管理）：収入・支出の記録、月ごとの集計、予算。
+const DEFAULT_CATEGORIES = {
+  expense: ['食費', '日用品', '交通', '住まい', '水道・光熱', '通信', '医療', '交際', '趣味・娯楽', '衣服', '教育', 'その他'],
+  income: ['給与', '賞与', '副収入', 'その他'],
+};
+const NEW_CATEGORY = '__new__';
+
+const $ = (id) => document.getElementById(id);
+const yen = (n) => `¥${Math.abs(n).toLocaleString('ja-JP')}`;
+const pad = (n) => String(n).padStart(2, '0');
+/** 端末の時刻での今日（YYYY-MM-DD）。UTCで作ると朝9時までは前日になってしまう */
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const shiftMonth = (month, by) => {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(y, m - 1 + by, 1);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+};
+/** 「１２，０００円」のような入力も数字として読む。読めなければ null */
+function parseYen(text) {
+  const half = text.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  const digits = half.replace(/[,，\s円¥￥]/g, '');
+  return /^\d{1,13}$/.test(digits) && Number(digits) > 0 ? Number(digits) : null;
+}
+
+export function initMoney({ api, toast }) {
+  const state = { month: today().slice(0, 7), data: null, type: 'expense', editing: null, deleteArmed: null };
+
+  function renderCategoryOptions(selected) {
+    const used = state.data?.categories[state.type] ?? [];
+    const names = [...new Set([...DEFAULT_CATEGORIES[state.type], ...used, ...(selected ? [selected] : [])])];
+    const select = $('entry-category');
+    select.replaceChildren(
+      ...names.map((n) => new Option(n, n)),
+      new Option('＋ 新しいカテゴリを作る', NEW_CATEGORY),
+    );
+    select.value = selected ?? names[0];
+    $('entry-category-new-wrap').hidden = true;
+  }
+
+  function setType(type, selected) {
+    state.type = type;
+    document.querySelectorAll('#entry-form .segment button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.type === type)));
+    renderCategoryOptions(selected);
+  }
+
+  function resetForm() {
+    state.editing = null;
+    $('entry-title').textContent = '記録する';
+    $('entry-submit').textContent = '記録する';
+    $('entry-cancel').hidden = true;
+    $('entry-amount').value = '';
+    $('entry-memo').value = '';
+    $('entry-category-new').value = '';
+    // 過去の月を見ているときは、その月の日付を入れやすいよう月初にする
+    $('entry-date').value = state.month === today().slice(0, 7) ? today() : `${state.month}-01`;
+    setType(state.type);
+  }
+
+  function startEdit(e) {
+    state.editing = e.id;
+    $('entry-title').textContent = '記録を直す';
+    $('entry-submit').textContent = '直した内容で保存';
+    $('entry-cancel').hidden = false;
+    setType(e.type, e.category);
+    $('entry-amount').value = String(e.amount);
+    $('entry-date').value = e.date;
+    $('entry-memo').value = e.memo ?? '';
+    $('entry-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function renderSummary() {
+    const { summary, monthlyBudget } = state.data;
+    $('sum-income').textContent = yen(summary.income);
+    $('sum-expense').textContent = yen(summary.expense);
+    const bal = $('sum-balance');
+    bal.textContent = `${summary.balance < 0 ? '−' : ''}${yen(summary.balance)}`;
+    bal.className = summary.balance < 0 ? 'minus' : '';
+
+    const bar = $('budget-bar');
+    $('budget-edit').textContent = monthlyBudget === null ? '予算を決める' : '変える';
+    if (monthlyBudget === null) {
+      $('budget-text').textContent = '予算は決めていません';
+      bar.hidden = true;
+      return;
+    }
+    const left = monthlyBudget - summary.expense;
+    // 今月を見ているときは、月末までの残り日数（今日を含む）で割った「1日あたり」も出す
+    let pace = '';
+    if (left > 0 && state.month === today().slice(0, 7)) {
+      const [y, m] = state.month.split('-').map(Number);
+      const daysLeft = new Date(y, m, 0).getDate() - new Date().getDate() + 1;
+      pace = `（月末まで${daysLeft}日、1日あたり ${yen(Math.floor(left / daysLeft))}）`;
+    }
+    $('budget-text').textContent = left >= 0
+      ? `予算 ${yen(monthlyBudget)}：あと ${yen(left)} 使えます${pace}`
+      : `予算 ${yen(monthlyBudget)}：${yen(left)} 超えています`;
+    bar.hidden = false;
+    bar.classList.toggle('over', left < 0);
+    bar.firstElementChild.style.width = `${Math.min(100, (summary.expense / monthlyBudget) * 100)}%`;
+  }
+
+  function renderBreakdown() {
+    const rows = state.data.summary.expenseByCategory;
+    $('breakdown-card').hidden = rows.length === 0;
+    const total = state.data.summary.expense;
+    $('breakdown').replaceChildren(...rows.map((r) => {
+      const li = document.createElement('li');
+      const row = document.createElement('div');
+      row.className = 'breakdown-row';
+      const name = document.createElement('span');
+      name.textContent = r.category;
+      const amount = document.createElement('span');
+      amount.className = 'amount';
+      amount.textContent = `${yen(r.amount)}（${Math.round((r.amount / total) * 100)}%）`;
+      row.append(name, amount);
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      const fill = document.createElement('span');
+      fill.style.width = `${(r.amount / total) * 100}%`;
+      bar.append(fill);
+      li.append(row, bar);
+      return li;
+    }));
+  }
+
+  const dayFmt = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric', weekday: 'short' });
+  function renderEntries() {
+    const { entries } = state.data;
+    $('money-empty').hidden = entries.length > 0;
+    const nodes = [];
+    let lastDate = null;
+    for (const e of entries) {
+      if (e.date !== lastDate) {
+        lastDate = e.date;
+        const head = document.createElement('li');
+        head.className = 'day-head';
+        const [y, m, d] = e.date.split('-').map(Number);
+        head.textContent = dayFmt.format(new Date(y, m - 1, d));
+        nodes.push(head);
+      }
+      const li = $('entry-tpl').content.firstElementChild.cloneNode(true);
+      li.querySelector('.entry-category').textContent = e.category;
+      li.querySelector('.entry-memo').textContent = e.memo ?? '';
+      const amount = li.querySelector('.entry-amount');
+      amount.textContent = `${e.type === 'income' ? '＋' : '−'}${yen(e.amount)}`;
+      if (e.type === 'income') amount.classList.add('plus');
+      li.querySelector('.edit').onclick = () => startEdit(e);
+      const del = li.querySelector('.delete');
+      // 削除は元に戻せないので、2回押して初めて実行する
+      const armed = state.deleteArmed === e.id;
+      del.textContent = armed ? 'もう一度押すと削除' : '削除';
+      del.classList.toggle('danger', armed);
+      del.onclick = async () => {
+        if (state.deleteArmed !== e.id) {
+          state.deleteArmed = e.id;
+          return renderEntries();
+        }
+        state.deleteArmed = null;
+        try {
+          await api(`/api/money/entries/${encodeURIComponent(e.id)}`, { method: 'DELETE' });
+          if (state.editing === e.id) resetForm();
+          await load();
+          toast('記録を削除しました');
+        } catch (err) {
+          toast(err.message, true);
+        }
+      };
+      nodes.push(li);
+    }
+    $('entries').replaceChildren(...nodes);
+  }
+
+  function render() {
+    const [y, m] = state.month.split('-').map(Number);
+    $('month-label').textContent = `${y}年${m}月`;
+    renderSummary();
+    renderBreakdown();
+    renderEntries();
+  }
+
+  async function load() {
+    state.data = await api(`/api/money?month=${state.month}`);
+    render();
+  }
+
+  async function changeMonth(by) {
+    state.month = shiftMonth(state.month, by);
+    state.deleteArmed = null;
+    await load();
+    if (!state.editing) resetForm();
+  }
+
+  $('month-prev').onclick = () => changeMonth(-1).catch((err) => toast(err.message, true));
+  $('month-next').onclick = () => changeMonth(1).catch((err) => toast(err.message, true));
+  document.querySelectorAll('#entry-form .segment button').forEach((b) => (b.onclick = () => setType(b.dataset.type)));
+  $('entry-category').onchange = () => {
+    const isNew = $('entry-category').value === NEW_CATEGORY;
+    $('entry-category-new-wrap').hidden = !isNew;
+    if (isNew) $('entry-category-new').focus();
+  };
+  $('entry-cancel').onclick = resetForm;
+
+  $('entry-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const amount = parseYen($('entry-amount').value);
+    if (amount === null) {
+      toast('金額は1円以上の数字で入力してください', true);
+      return $('entry-amount').focus();
+    }
+    const picked = $('entry-category').value;
+    const category = picked === NEW_CATEGORY ? $('entry-category-new').value.trim() : picked;
+    if (!category) {
+      toast('新しいカテゴリの名前を入力してください', true);
+      return $('entry-category-new').focus();
+    }
+    const body = { type: state.type, amount, category, date: $('entry-date').value, memo: $('entry-memo').value };
+    const btn = $('entry-submit');
+    btn.disabled = true;
+    try {
+      const editing = state.editing;
+      await api(editing ? `/api/money/entries/${encodeURIComponent(editing)}` : '/api/money/entries', {
+        method: editing ? 'PUT' : 'POST',
+        body: JSON.stringify(body),
+      });
+      // 記録した日付の月を表示する（別の月の日付で記録しても、どこに入ったか分かるように）
+      state.month = body.date.slice(0, 7);
+      await load();
+      resetForm();
+      toast(editing ? '記録を直しました' : `${category} ${yen(amount)} を記録しました`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  $('budget-edit').onclick = () => {
+    const form = $('budget-form');
+    form.hidden = !form.hidden;
+    if (!form.hidden) {
+      $('budget-input').value = state.data?.monthlyBudget ?? '';
+      $('budget-input').focus();
+    }
+  };
+  async function saveBudget(amount) {
+    try {
+      await api('/api/money/budget', { method: 'PUT', body: JSON.stringify({ amount }) });
+      $('budget-form').hidden = true;
+      await load();
+      toast(amount === null ? '予算をなしにしました' : `予算を ${yen(amount)} にしました`);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+  $('budget-form').onsubmit = (ev) => {
+    ev.preventDefault();
+    const amount = parseYen($('budget-input').value);
+    if (amount === null) {
+      toast('予算は1円以上の数字で入力してください', true);
+      return $('budget-input').focus();
+    }
+    return saveBudget(amount);
+  };
+  $('budget-clear').onclick = () => saveBudget(null);
+
+  return {
+    /** タブを開いたとき：最新を読み込む。入力途中の内容は消さない */
+    async show() {
+      const first = state.data === null;
+      await load();
+      if (first) resetForm();
+    },
+  };
+}
