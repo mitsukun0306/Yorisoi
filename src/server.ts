@@ -4,6 +4,7 @@ import { extname, join, normalize } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { MentionStore } from './core/store.ts';
 import type { Yorisoi } from './core/yorisoi.ts';
+import { MoneyInputError, isValidMonth, type MoneyStore } from './money/store.ts';
 import type { InAppNotifier } from './notifiers/in-app.ts';
 import type { PushNotifier } from './notifiers/push.ts';
 
@@ -13,6 +14,8 @@ export interface ServerDeps {
   inApp: InAppNotifier;
   /** アプリを閉じていても届く通知（Web Push）。無ければ画面を開いている間だけ通知する */
   push?: PushNotifier;
+  /** 収入・支出の記録（資金管理）。無ければ「お金」の画面は出さない */
+  money?: MoneyStore;
   /** 設定されていれば、すべてのAPIでこの合言葉を求める */
   accessToken?: string;
   /** 有効になっているサービスの名前（画面の表示用） */
@@ -83,7 +86,7 @@ export function createAppServer(deps: ServerDeps): Server {
     const method = req.method ?? 'GET';
 
     if (path === '/api/status' && method === 'GET') {
-      return send(res, 200, { platforms: deps.platforms, push: Boolean(deps.push) });
+      return send(res, 200, { platforms: deps.platforms, push: Boolean(deps.push), money: Boolean(deps.money) });
     }
 
     if (path === '/api/push/key' && method === 'GET') {
@@ -163,6 +166,52 @@ export function createAppServer(deps: ServerDeps): Server {
       }
       await store.save();
       return send(res, 200, { mention: store.get(id) });
+    }
+
+    if (path.startsWith('/api/money')) {
+      const money = deps.money;
+      if (!money) throw new HttpError(404, '資金管理は使えません');
+      try {
+        if (path === '/api/money' && method === 'GET') {
+          const month = url.searchParams.get('month') ?? '';
+          if (!isValidMonth(month)) throw new HttpError(400, '月の指定が正しくありません');
+          return send(res, 200, {
+            month,
+            entries: money.list(month),
+            summary: money.summary(month),
+            monthlyBudget: money.monthlyBudget,
+            categories: { expense: money.categories('expense'), income: money.categories('income') },
+          });
+        }
+        if (path === '/api/money/entries' && method === 'POST') {
+          const entry = money.add(await readJson(req));
+          await money.save();
+          return send(res, 201, { entry });
+        }
+        if (path === '/api/money/budget' && method === 'PUT') {
+          const { amount } = await readJson(req);
+          money.setMonthlyBudget(amount ?? null);
+          await money.save();
+          return send(res, 200, { monthlyBudget: money.monthlyBudget });
+        }
+        const one = path.match(/^\/api\/money\/entries\/([^/]+)$/);
+        if (one && (method === 'PUT' || method === 'DELETE')) {
+          const id = decodeURIComponent(one[1]);
+          if (method === 'DELETE') {
+            if (!money.remove(id)) throw new HttpError(404, '記録が見つかりません');
+            await money.save();
+            return send(res, 200, { ok: true });
+          }
+          const entry = money.update(id, await readJson(req));
+          if (!entry) throw new HttpError(404, '記録が見つかりません');
+          await money.save();
+          return send(res, 200, { entry });
+        }
+      } catch (err) {
+        // 入力の誤りは、理由をそのまま画面に返す
+        if (err instanceof MoneyInputError) throw new HttpError(400, err.message);
+        throw err;
+      }
     }
 
     if (path === '/api/events' && method === 'GET') {

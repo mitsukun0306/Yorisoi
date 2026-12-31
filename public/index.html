@@ -37,7 +37,7 @@
       </form>
     </section>
 
-    <section id="inbox">
+    <section id="inbox" data-screen="inbox">
       <nav class="tabs" role="tablist">
         <button role="tab" data-view="open" aria-selected="true">未返信 <span id="open-count" class="count"></span></button>
         <button role="tab" data-view="all" aria-selected="false">すべて</button>
@@ -54,7 +54,81 @@
         <p class="empty-sub">新しい返信やメッセージが届くと、ここに表示されます。</p>
       </div>
     </section>
+    <section id="money" data-screen="money" hidden>
+      <div class="month-nav">
+        <button id="month-prev" type="button" class="ghost" aria-label="前の月">‹</button>
+        <h2 id="month-label"></h2>
+        <button id="month-next" type="button" class="ghost" aria-label="次の月">›</button>
+      </div>
+
+      <div class="card summary">
+        <dl class="totals">
+          <div><dt>収入</dt><dd id="sum-income" class="plus"></dd></div>
+          <div><dt>支出</dt><dd id="sum-expense"></dd></div>
+          <div><dt>収支</dt><dd id="sum-balance"></dd></div>
+        </dl>
+        <div class="budget">
+          <div class="budget-head">
+            <span id="budget-text"></span>
+            <button id="budget-edit" type="button" class="ghost small"></button>
+          </div>
+          <div id="budget-bar" class="bar" hidden><span></span></div>
+          <form id="budget-form" class="inline-form" hidden>
+            <label for="budget-input">1か月の支出の予算（円）</label>
+            <div class="row">
+              <input id="budget-input" type="text" inputmode="numeric" autocomplete="off" placeholder="例: 150000">
+              <button type="submit" class="primary">決める</button>
+              <button type="button" id="budget-clear" class="ghost">なしにする</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <form id="entry-form" class="card entry-form">
+        <h3 id="entry-title">記録する</h3>
+        <div class="segment" role="radiogroup" aria-label="収入か支出か">
+          <button type="button" role="radio" data-type="expense" aria-checked="true">支出</button>
+          <button type="button" role="radio" data-type="income" aria-checked="false">収入</button>
+        </div>
+        <label>金額（円）
+          <input id="entry-amount" type="text" inputmode="numeric" autocomplete="off" placeholder="0" required>
+        </label>
+        <label>カテゴリ
+          <select id="entry-category"></select>
+        </label>
+        <label id="entry-category-new-wrap" hidden>新しいカテゴリ名
+          <input id="entry-category-new" type="text" maxlength="30" autocomplete="off">
+        </label>
+        <label>日付
+          <input id="entry-date" type="date" required>
+        </label>
+        <label>メモ（なくてもよい）
+          <input id="entry-memo" type="text" maxlength="200" autocomplete="off">
+        </label>
+        <div class="reply-actions">
+          <button type="button" id="entry-cancel" class="ghost" hidden>やめる</button>
+          <button type="submit" id="entry-submit" class="primary">記録する</button>
+        </div>
+      </form>
+
+      <div id="breakdown-card" class="card" hidden>
+        <h3>支出の内訳</h3>
+        <ul id="breakdown" class="breakdown"></ul>
+      </div>
+
+      <h3 class="section-title">この月の記録</h3>
+      <ul id="entries" class="list"></ul>
+      <div id="money-empty" class="empty" hidden>
+        <p class="empty-title">この月の記録はまだありません</p>
+        <p class="empty-sub">上のフォームから収入や支出を記録すると、ここに並びます。</p>
+      </div>
+    </section>
   </main>
+
+  <nav id="bottom-nav" class="bottom-nav" hidden>
+    <button type="button" data-screen="inbox" aria-current="page">受信箱</button>
+    <button type="button" data-screen="money">お金</button>
+  </nav>
 
   <div id="toast" class="toast" role="status" hidden></div>
 
@@ -88,6 +162,22 @@
         </div>
       </div>
       <button type="button" class="ghost reopen" hidden>未返信に戻す</button>
+    </li>
+  </template>
+
+  <template id="entry-tpl">
+    <li class="item entry">
+      <div class="entry-main">
+        <div class="entry-info">
+          <span class="entry-category"></span>
+          <span class="entry-memo"></span>
+        </div>
+        <span class="entry-amount"></span>
+      </div>
+      <div class="reply-actions">
+        <button type="button" class="ghost small delete">削除</button>
+        <button type="button" class="ghost small edit">直す</button>
+      </div>
     </li>
   </template>
 

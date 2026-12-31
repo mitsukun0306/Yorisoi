@@ -7,6 +7,7 @@ import { MentionStore } from '../src/core/store.ts';
 import { Yorisoi } from '../src/core/yorisoi.ts';
 import { DEFAULT_AUTO_REPLY } from '../src/core/rules.ts';
 import type { Mention } from '../src/core/types.ts';
+import { MoneyStore } from '../src/money/store.ts';
 import { InAppNotifier } from '../src/notifiers/in-app.ts';
 import { PushNotifier } from '../src/notifiers/push.ts';
 import { createECDH, randomBytes } from 'node:crypto';
@@ -33,11 +34,13 @@ async function start(accessToken?: string) {
   }) as typeof fetch);
   await push.load();
   const app = new Yorisoi({ adapters: [adapter], notifiers: [inApp, push], store, autoReply: DEFAULT_AUTO_REPLY, log: () => {} });
+  const money = new MoneyStore(await tempFile('money.json'));
   const server = createAppServer({
     app,
     store,
     inApp,
     push,
+    money,
     accessToken,
     platforms: ['slack'],
     publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
@@ -186,4 +189,44 @@ test('アプリ: まとめて対応不要にできる（未返信のものだけ
   assert.equal(s.store.get('slack:C1:2.0')?.status, 'ignored');
   assert.equal(s.store.get('slack:C1:3.0')?.status, 'replied');
   assert.equal((await post(`${s.base}/api/mentions/bulk-ignore`, {})).status, 400);
+});
+
+test('アプリ: お金の記録 → 月の集計 → 直す → 予算 → 削除', async (t) => {
+  const s = await start();
+  t.after(s.close);
+  const send = (method: string, path: string, body?: unknown) =>
+    fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+  assert.equal((await (await fetch(`${s.base}/api/status`)).json()).money, true);
+  const created = await send('POST', '/api/money/entries', { type: 'expense', amount: 1200, category: '食費', date: '2026-12-31', memo: '年越しそば' });
+  assert.equal(created.status, 201);
+  const { entry } = await created.json();
+  await send('POST', '/api/money/entries', { type: 'income', amount: 200000, category: '給与', date: '2026-12-25' });
+
+  let month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  assert.equal(month.entries.length, 2);
+  assert.deepEqual([month.summary.income, month.summary.expense, month.summary.balance], [200000, 1200, 198800]);
+  assert.equal(month.monthlyBudget, null);
+
+  assert.equal((await send('PUT', `/api/money/entries/${entry.id}`, { type: 'expense', amount: 1500, category: '食費', date: '2026-12-31' })).status, 200);
+  assert.equal((await send('PUT', '/api/money/budget', { amount: 150000 })).status, 200);
+  month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  assert.equal(month.summary.expense, 1500);
+  assert.equal(month.monthlyBudget, 150000);
+
+  assert.equal((await send('DELETE', `/api/money/entries/${entry.id}`)).status, 200);
+  assert.equal((await send('DELETE', `/api/money/entries/${entry.id}`)).status, 404);
+  assert.equal((await (await fetch(`${s.base}/api/money?month=2026-12`)).json()).entries.length, 1);
+});
+
+test('アプリ: お金のおかしな入力は理由つきで断る。合言葉も必要', async (t) => {
+  const s = await start('secret-token');
+  t.after(s.close);
+  const auth = { Authorization: 'Bearer secret-token' };
+  const bad = await post(`${s.base}/api/money/entries`, { type: 'expense', amount: -1, category: '食費', date: '2026-12-31' }, auth);
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /金額/);
+  assert.equal((await fetch(`${s.base}/api/money?month=2026-13`, { headers: auth })).status, 400);
+  assert.equal((await fetch(`${s.base}/api/money?month=2026-12`)).status, 401);
+  assert.equal((await post(`${s.base}/api/money/entries`, { type: 'expense', amount: 1, category: '食費', date: '2026-12-31' })).status, 401);
 });
