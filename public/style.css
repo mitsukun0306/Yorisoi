@@ -119,8 +119,9 @@ a.button { display: inline-block; text-decoration: none; border-radius: 999px; p
 .gate input { flex: 1; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
 
 .toast {
-  position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
-  max-width: calc(100vw - 32px); padding: 10px 16px; border-radius: 999px;
+  position: fixed; left: 16px; right: 16px; bottom: calc(20px + env(safe-area-inset-bottom)); margin: 0 auto;
+  width: fit-content; max-width: 560px; max-height: 50vh; overflow-y: auto; box-sizing: border-box;
+  padding: 10px 16px; border-radius: 18px; overflow-wrap: anywhere; cursor: pointer;
   background: var(--text); color: var(--bg); font-size: 14px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18);
 }
 .toast.error { background: var(--danger); color: #fff; }
@@ -255,6 +256,8 @@ button.small { padding: 4px 12px; font-size: 13px; }
 .doc-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .doc-rows .strong { font-weight: 600; color: inherit; }
 .doc-note { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.doc-date { display: block; margin: 6px 0; font-size: 13px; color: var(--muted); }
+#money .doc-date input { display: block; margin-top: 4px; min-height: 40px; }
 .doc-note.bad { color: var(--danger); font-weight: 600; }
 .doc-list .reply-actions { margin-top: 6px; }
 .help.warn { color: var(--danger); }

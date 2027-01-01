@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
+import { parsePaydayRule, paydayForWorkMonth, paydayOf, type PaydayRule } from './payday.ts';
 import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
 
 export { isUserCategory, normalizeName };
@@ -54,6 +55,8 @@ export interface MonthSummary {
   excludedIncome: number;
   /** 支出に数えない出金（ルールで別枠にしたもの。投資など）の合計。expense には含めていない */
   excludedExpense: number;
+  /** income のうち、給与明細から数えた分（銀行の明細に入金が無い月の手取り） */
+  payslipIncome: number;
   /** 自分の口座あての振替の合計。expense には含めていない */
   transferOut: number;
   /** 収入 − 支出 */
@@ -77,6 +80,8 @@ interface MoneyData {
   payslips: Payslip[];
   /** 源泉徴収票（年ごとの記録） */
   withholdings: Withholding[];
+  /** 給料日の決まり。決めていなければ null */
+  payday: PaydayRule | null;
 }
 
 /** 確認が必要な取引（振替の行き先が分からない、振り込み先の明細が無い、など）。 */
@@ -191,7 +196,7 @@ export function parseEntryInput(input: Record<string, unknown>): Omit<MoneyEntry
  * 受信箱とは別のファイルにして、受信箱側の整理（古いものの削除）の影響を受けないようにする。
  */
 export class MoneyStore {
-  private data: MoneyData = { version: 1, entries: {}, monthlyBudget: null, rules: [], accounts: [], payslips: [], withholdings: [] };
+  private data: MoneyData = { version: 1, entries: {}, monthlyBudget: null, rules: [], accounts: [], payslips: [], withholdings: [], payday: null };
   private readonly path: string;
   private saving: Promise<void> = Promise.resolve();
   /** 直前の addMany で、新しく記録せず口座だけを付けた件数 */
@@ -213,7 +218,10 @@ export class MoneyStore {
         accounts: raw.accounts ?? [],
         payslips: raw.payslips ?? [],
         withholdings: raw.withholdings ?? [],
+        payday: raw.payday ? { ...raw.payday, month: raw.payday.month ?? 'same' } : null,
       };
+      // 突き合わせの決まりが変わっても、読み込んだ時点で今の決まりにそろえる
+      this.relink();
     } catch (err) {
       // ファイルが壊れているときは、空で上書きしてしまわないよう起動を止める
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -278,6 +286,37 @@ export class MoneyStore {
     }
     this.relink();
     return result;
+  }
+
+  /** 手取りと同じ金額で、まだどの給与明細とも対になっていない入金の日付（支給日を入れるときの参考。最大5つ、新しい順）。 */
+  depositDatesFor(net: number): string[] {
+    return [...new Set(Object.values(this.data.entries).filter((e) => e.type === 'income' && e.amount === net && !e.payslipId && !e.transferIn).map((e) => e.date))]
+      .sort((a, b) => b.localeCompare(a))
+      .slice(0, 5);
+  }
+
+  get payday(): PaydayRule | null {
+    return this.data.payday;
+  }
+
+  /** 給料日の決まりを決める。null で「決めない」に戻す。 */
+  setPayday(input: unknown): void {
+    try {
+      this.data.payday = parsePaydayRule(input);
+    } catch (err) {
+      throw new MoneyInputError((err as Error).message);
+    }
+  }
+
+  /**
+   * 支給日が書かれていない給与明細の支給日を、給料日の決まりから求める（決まりが無い・手がかりが無いときは undefined）。
+   * 「○月分」が分かれば、設定（当月払いか翌月払いか）に従う。分からなければ、発行日の月の給料日にする。
+   */
+  guessPayDate(c: { issueDate?: string; forMonth?: string }): string | undefined {
+    const rule = this.data.payday;
+    if (!rule) return undefined;
+    if (c.forMonth) return paydayForWorkMonth(c.forMonth, rule);
+    return c.issueDate ? paydayOf(c.issueDate.slice(0, 7), rule) : undefined;
   }
 
   /** 指定した月（支給日の月）の給与明細。 */
@@ -396,6 +435,14 @@ export class MoneyStore {
     let excludedIncome = 0;
     let excludedExpense = 0;
     let transferOut = 0;
+    // 銀行の明細に入金が無い月は、給与明細の手取りを収入に数える
+    let payslipIncome = 0;
+    for (const p of this.payslips(month)) {
+      if (!p.counted) continue;
+      const category = p.kind === 'bonus' ? '賞与' : '給与';
+      totals.income.set(category, (totals.income.get(category) ?? 0) + p.net);
+      payslipIncome += p.net;
+    }
     for (const e of this.list(month)) {
       if (!e.excluded) totals[e.type].set(e.category, (totals[e.type].get(e.category) ?? 0) + e.amount);
       else if (e.type === 'expense' && e.transferAccountId) transferOut += e.amount;
@@ -408,7 +455,7 @@ export class MoneyStore {
     const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
     const income = sum(totals.income);
     const expense = sum(totals.expense);
-    return { income, expense, excludedIncome, excludedExpense, transferOut, balance: income - expense, expenseByCategory: sorted(totals.expense), incomeByCategory: sorted(totals.income) };
+    return { income, expense, excludedIncome, excludedExpense, payslipIncome, transferOut, balance: income - expense, expenseByCategory: sorted(totals.expense), incomeByCategory: sorted(totals.income) };
   }
 
   get rules(): Rule[] {
@@ -457,6 +504,7 @@ export class MoneyStore {
     const fromPayslips = this.data.payslips
       .filter((p) => p.issue !== undefined)
       .map((p): MoneyIssue => ({ id: p.id, date: p.payDate, type: 'income', amount: p.net, memo: p.kind === 'bonus' ? '賞与明細の手取り' : '給与明細の手取り', issue: p.issue!, payslip: true }));
+    // 入金が見つからないだけの給与明細（銀行の明細が無い月）は、確認が必要には出さない
     return [...fromEntries, ...fromPayslips].sort((a, b) => b.date.localeCompare(a.date));
   }
 
@@ -474,7 +522,10 @@ export class MoneyStore {
     linkPayslips(slips, next);
     const watched = ['category', 'excluded', 'ruleId', 'transferAccountId', 'transferIn', 'pairId', 'issue', 'payslipId'] as const;
     // 突き合わせられなくなった・られるようになった給与明細も、変わった件数に数える（対になった入金の側は下で数える）
-    let changed = slips.filter((p, i) => p.issue !== this.data.payslips[i].issue && p.issue !== undefined).length;
+    let changed = slips.filter((p, i) => {
+      const old = this.data.payslips[i];
+      return !p.entryId && !old.entryId && (p.issue !== old.issue || p.counted !== old.counted);
+    }).length;
     if (!dryRun) this.data.payslips = slips;
     for (const e of next) {
       const old = this.data.entries[e.id];

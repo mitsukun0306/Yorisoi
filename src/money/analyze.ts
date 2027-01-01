@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { parsePayslipInput, parseWithholdingInput, scrubNumbers, type PayslipInput, type WithholdingInput } from './payroll.ts';
+import { parsePayslipCandidate, parseWithholdingInput, scrubNumbers, type PayslipCandidate, type WithholdingInput } from './payroll.ts';
 import { parseEntryInput, type EntryType } from './store.ts';
 
 /** 読み込む明細ファイル（銀行やカードのCSV、PDF、スクリーンショットなど）。 */
@@ -32,7 +32,7 @@ export interface AnalyzeResult {
   /** AIからのひとこと（何の明細に見えたか、注意点） */
   note: string;
   /** 給与明細・賞与明細として読み取ったもの（収入の候補には入れない） */
-  payslips?: PayslipInput[];
+  payslips?: PayslipCandidate[];
   /** 源泉徴収票として読み取ったもの */
   withholdings?: WithholdingInput[];
 }
@@ -120,7 +120,9 @@ const OUTPUT_SCHEMA = {
         type: 'object',
         properties: {
           kind: { type: 'string', enum: ['salary', 'bonus'] },
-          payDate: { type: 'string', description: '支給日。YYYY-MM-DD' },
+          payDate: { type: 'string', description: '支給日。YYYY-MM-DD。明細に支給日が書かれていなければ空文字' },
+          issueDate: { type: 'string', description: '明細の発行日・作成日。YYYY-MM-DD。無ければ空文字' },
+          forMonth: { type: 'string', description: '何年何月分の給与か。YYYY-MM。無ければ空文字' },
           gross: { type: 'integer', description: '総支給額（円）' },
           net: { type: 'integer', description: '差引支給額＝手取り（円）' },
           deductions: {
@@ -134,7 +136,7 @@ const OUTPUT_SCHEMA = {
           },
           payer: { type: 'string', description: '支払者（会社）の名前。無ければ空文字' },
         },
-        required: ['kind', 'payDate', 'gross', 'net', 'deductions', 'payer'],
+        required: ['kind', 'payDate', 'issueDate', 'forMonth', 'gross', 'net', 'deductions', 'payer'],
         additionalProperties: false,
       },
     },
@@ -173,7 +175,7 @@ function systemPrompt(ctx: AnalyzeContext): string {
 - 本人の口座同士のお金の移動（別の自分の口座への振込、電子マネーやコード決済へのチャージ、証券・投資用口座への入金、ATMでの預け入れ・引き出し）は、category を「振替」にします。type は、この明細の口座からお金が出ていったなら expense、入ってきたなら income です。振込先・チャージ先の名前は、省略せず明細に書かれているとおりに memo に入れます。
 - 振込による入金は、振込人の名義を省略せず、明細に書かれているとおりに memo に入れます。
 - memo は店名や摘要を短く（60文字以内）。明細に無い情報を作らないでください。読み取れない文字がある取引は、読めた範囲で入れ、memo の末尾に「（要確認）」と付けます。
-- 給与明細・賞与明細は、entries には入れず、1枚（1回の支給）につき1件を payslips に入れます。payDate は支給日、gross は総支給額（支給の合計）、net は差引支給額（手取り、振込額）、deductions は控除の項目（所得税、住民税、健康保険、厚生年金、雇用保険など）を書かれている名前のまま1つずつ、kind は賞与なら "bonus"、それ以外は "salary"、payer は会社名です。支給日が書かれていない明細は、日付を作らずに payslips に入れず、その旨を note に書きます。
+- 給与明細・賞与明細は、entries には入れず、1枚（1回の支給）につき1件を payslips に入れます。payDate は支給日、gross は総支給額（支給の合計）、net は差引支給額（手取り、振込額）、deductions は控除の項目（所得税、住民税、健康保険、厚生年金、雇用保険など）を書かれている名前のまま1つずつ、kind は賞与なら "bonus"、それ以外は "salary"、payer は会社名です。支給日（振込日）が書かれていない明細も payslips に入れますが、発行日や「○月分」から支給日を作らず、payDate は空文字にします（支給日は本人があとで入力します）。発行日は issueDate に、何年何月分かは forMonth に入れます。
 - 源泉徴収票は、entries には入れず、1枚につき1件を withholdings に入れます。year は何年分か（西暦）、payment は支払金額、afterDeduction は給与所得控除後の金額、withholdingTax は源泉徴収税額、socialInsurance は社会保険料等の金額、payer は支払者の名称です。書かれていない金額は -1 にします。
 - 給与明細でも源泉徴収票でもないファイルでは、payslips と withholdings は空にします。
 - 氏名、住所、生年月日、社員番号、個人番号（マイナンバー）、法人番号は、どの項目にも（memo や note にも）書き写しません。
@@ -203,7 +205,7 @@ function buildContents(file: StatementFile): Content[] {
 /** AIの返事を、保存できる形の候補にそろえる。決まりに合わないものは捨てて数える。 */
 export function toCandidates(raw: unknown): Required<AnalyzeResult> {
   const obj = (raw ?? {}) as { entries?: unknown; note?: unknown; payslips?: unknown; withholdings?: unknown };
-  const payslips: PayslipInput[] = [];
+  const payslips: PayslipCandidate[] = [];
   const withholdings: WithholdingInput[] = [];
   const candidates: Candidate[] = [];
   let dropped = 0;
@@ -219,7 +221,7 @@ export function toCandidates(raw: unknown): Required<AnalyzeResult> {
   }
   for (const p of Array.isArray(obj.payslips) ? obj.payslips : []) {
     try {
-      payslips.push(parsePayslipInput((p ?? {}) as Record<string, unknown>));
+      payslips.push(parsePayslipCandidate((p ?? {}) as Record<string, unknown>));
     } catch {
       dropped++;
     }
@@ -389,6 +391,8 @@ export function demoAnalyzer(): Analyzer {
         { name: '所得税', amount: 6200 },
         { name: '住民税', amount: 10000 },
       ];
+      // 「nodate」を含む名前なら、支給日が書かれていない明細のサンプルにする
+      if (/nodate/i.test(file.name)) return { candidates: [], dropped: 0, note, payslips: [{ kind: 'salary', issueDate: date, forMonth: date.slice(0, 7), gross: 310000, net: 250000, deductions, payer: 'サンプル株式会社' }], withholdings: [] };
       return { candidates: [], dropped: 0, note, payslips: [{ kind: 'salary', payDate: date, gross: 310000, net: 250000, deductions, payer: 'サンプル株式会社' }], withholdings: [] };
     }
     if (/源泉|gensen/i.test(file.name)) {

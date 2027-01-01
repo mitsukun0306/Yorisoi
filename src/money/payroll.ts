@@ -27,13 +27,32 @@ export interface PayslipInput {
   payer?: string;
 }
 
-export type PayslipIssue = 'no-salary-deposit';
+/**
+ * 読み取った直後の給与明細（確認画面に出す候補）。
+ * 支給日が明細に書かれていないことがあるので、そのときは payDate を持たず、本人に入れてもらう。
+ */
+export interface PayslipCandidate extends Omit<PayslipInput, 'payDate'> {
+  payDate?: string;
+  /** 明細の発行日（参考。支給日とは限らない） */
+  issueDate?: string;
+  /** 何年何月分か（YYYY-MM。参考） */
+  forMonth?: string;
+  /** true なら、payDate は明細に書かれていた日ではなく、給料日の設定から求めた日（本人に確かめてもらう） */
+  payDateFromRule?: true;
+  /** 手取りと同じ金額の入金が銀行の明細にある日（参考。支給日が無いときだけ） */
+  depositDates?: string[];
+}
+
+/** 近い日に金額の違う給与の入金がある（どちらが正しいか分からないので、給与明細は収入に数えない） */
+export type PayslipIssue = 'salary-amount-mismatch';
 
 export interface Payslip extends PayslipInput {
   id: string;
   /** 突き合わせで見つかった、銀行の明細の入金 */
   entryId?: string;
   issue?: PayslipIssue;
+  /** true なら、この給与明細の手取りを収入に数える（銀行の明細に入金が無い月。入金が見つかれば外れる） */
+  counted?: true;
   createdAt: string;
 }
 
@@ -96,8 +115,20 @@ function payerOf(v: unknown): { payer?: string } {
   return payer ? { payer } : {};
 }
 
+/** AIの読み取り結果を候補にそろえる。支給日が無くても捨てない（確認画面で本人が入れる）。 */
+export function parsePayslipCandidate(input: Record<string, unknown>): PayslipCandidate {
+  const hasDate = validDate(input.payDate);
+  const { payDate: _unused, ...rest } = parsePayslipInput({ ...input, payDate: hasDate ? input.payDate : '2000-01-01' });
+  return {
+    ...rest,
+    ...(hasDate ? { payDate: input.payDate as string } : {}),
+    ...(validDate(input.issueDate) ? { issueDate: input.issueDate } : {}),
+    ...(typeof input.forMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.forMonth) ? { forMonth: input.forMonth } : {}),
+  };
+}
+
 export function parsePayslipInput(input: Record<string, unknown>): PayslipInput {
-  if (!validDate(input.payDate)) throw new PayrollInputError('支給日が正しくありません');
+  if (!validDate(input.payDate)) throw new PayrollInputError('支給日を入力してください');
   const gross = yenAmount(input.gross, '総支給額', 1);
   const net = yenAmount(input.net, '手取り（差引支給額）', 1);
   if (net > gross) throw new PayrollInputError('手取りが総支給額より多くなっています');
@@ -147,7 +178,10 @@ function dayDiff(a: string, b: string): number {
 
 /**
  * 給与明細を、銀行の明細にある入金（手取りと同じ金額、支給日の前後3日）と突き合わせる。
- * 振替の突き合わせ（linkTransfers）のあとに呼ぶ。見つからなければ推測せず、issue を付ける。
+ * 振替の突き合わせ（linkTransfers）のあとに呼ぶ。
+ * 入金が見つからない給与明細は、銀行の明細が無い月と見て、手取りを収入に数える（counted）。
+ * あとから同じ入金を含む明細を読み込めば対になり、収入は入金の側だけで数える。
+ * ただし、近い日に金額の違う給与の入金があるときは、二重に数えるおそれがあるので数えず、issue を付ける。
  */
 export function linkPayslips(payslips: Payslip[], entries: MoneyEntry[]): void {
   for (const e of entries) delete e.payslipId;
@@ -155,6 +189,7 @@ export function linkPayslips(payslips: Payslip[], entries: MoneyEntry[]): void {
   for (const p of sorted) {
     delete p.entryId;
     delete p.issue;
+    delete p.counted;
     let best: MoneyEntry | undefined;
     for (const e of entries) {
       // 自分の口座からの振替の入金は、給与ではない
@@ -166,8 +201,15 @@ export function linkPayslips(payslips: Payslip[], entries: MoneyEntry[]): void {
     if (best) {
       p.entryId = best.id;
       best.payslipId = p.id;
-    } else {
-      p.issue = 'no-salary-deposit';
     }
+  }
+  for (const p of sorted) {
+    if (p.entryId) continue;
+    const category = p.kind === 'bonus' ? '賞与' : '給与';
+    const conflict = entries.some(
+      (e) => e.type === 'income' && !e.payslipId && !e.excluded && e.category === category && Math.abs(dayDiff(e.date, p.payDate)) <= DAYS_AFTER,
+    );
+    if (conflict) p.issue = 'salary-amount-mismatch';
+    else p.counted = true;
   }
 }

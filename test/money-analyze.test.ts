@@ -133,14 +133,19 @@ test('解析: 給与明細・源泉徴収票は取引の候補に入れず、別
     entries: [],
     payslips: [
       { kind: 'bonus', payDate: '2026-12-10', gross: 500000, net: 400000, deductions: [{ name: '所得税', amount: 40000 }, { name: '社会保険 123456789012', amount: 60000 }, { name: '', amount: 5 }], payer: '' },
-      { kind: 'salary', payDate: '', gross: 300000, net: 240000, deductions: [], payer: '' }, // 支給日が無いものは捨てる
+      { kind: 'salary', payDate: '', issueDate: '2026-12-20', forMonth: '2026-12', gross: 300000, net: 240000, deductions: [], payer: '' }, // 支給日が無くても捨てない
+      { kind: 'salary', payDate: '2026-12-25', gross: 0, net: 0, deductions: [], payer: '' }, // 金額がおかしいものは捨てる
     ],
     withholdings: [{ year: 2026, payment: 4200000, afterDeduction: -1, withholdingTax: 82000, socialInsurance: 610000, payer: 'サンプル株式会社' }],
     note: '給与明細です。番号 1234 5678 9012 が書かれています。',
   });
   assert.equal(r.candidates.length, 0);
   assert.equal(r.dropped, 1);
-  assert.deepEqual(r.payslips, [{ kind: 'bonus', payDate: '2026-12-10', gross: 500000, net: 400000, deductions: [{ name: '所得税', amount: 40000 }, { name: '社会保険', amount: 60000 }] }]);
+  assert.deepEqual(r.payslips, [
+    { kind: 'bonus', gross: 500000, net: 400000, deductions: [{ name: '所得税', amount: 40000 }, { name: '社会保険', amount: 60000 }], payDate: '2026-12-10' },
+    // 発行日は参考として持つだけで、支給日にはしない
+    { kind: 'salary', gross: 300000, net: 240000, deductions: [], issueDate: '2026-12-20', forMonth: '2026-12' },
+  ]);
   assert.deepEqual(r.withholdings, [{ year: 2026, payment: 4200000, withholdingTax: 82000, socialInsurance: 610000, payer: 'サンプル株式会社' }]);
   assert.equal(/\d{4}/.test(r.note), false);
   // 以前の形の返事（給与明細の項目が無い）もそのまま読める
