@@ -83,11 +83,22 @@
         <summary>開発部に回せるお金<span id="surplus-amount"></span></summary>
         <p id="surplus-note" class="help"></p>
         <dl id="surplus-rows" class="doc-rows"></dl>
-        <p id="surplus-cats-title" class="help"></p>
-        <dl id="surplus-cats" class="doc-rows"></dl>
-        <p id="surplus-largest-title" class="help"></p>
-        <dl id="surplus-largest" class="doc-rows"></dl>
         <p id="surplus-help" class="help"></p>
+        <form id="living-form" class="inline-form">
+          <label for="living-input">この期間の生活費の予想（円）を自分で決める。決めた額は、自動の計算では変わりません。</label>
+          <div class="row">
+            <input id="living-input" type="text" inputmode="numeric" autocomplete="off" placeholder="例: 80000">
+            <button type="submit" class="primary">決める</button>
+            <button type="button" id="living-clear" class="ghost">自動に戻す</button>
+          </div>
+        </form>
+        <form id="surplus-start-form" class="inline-form">
+          <label for="surplus-start-input">1日あたりの平均を出し始める月。これより前の支出は、予想に使いません。</label>
+          <div class="row">
+            <input id="surplus-start-input" type="month" required>
+            <button type="submit" class="ghost">変える</button>
+          </div>
+        </form>
       </details>
 
       <div class="month-nav">

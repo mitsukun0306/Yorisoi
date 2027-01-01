@@ -496,19 +496,24 @@ test('アプリ: 開発部に回せるお金を渡す入口は、専用の合言
   assert.equal(body.amount, null);
   assert.equal(typeof body.reason, 'string');
 
-  // 今日は 2026-12-15 として、直前の期間（11月）と今月の記録を入れる（金額はすべて架空）
+  // 今日は 2026-12-15（金額はすべて架空）。生活費は 12/1〜12/14 の14日で 28,000 → 1日 2,000、残り17日を見込む
   s.money.addMany([
-    { type: 'income', amount: 200000, category: '給与', date: '2026-11-10', memo: 'サンプル' },
-    { type: 'expense', amount: 60000, category: '住まい', date: '2026-11-12', memo: 'サンプル' },
-    { type: 'expense', amount: 90000, category: '食費', date: '2026-11-20', memo: 'サンプル' },
-    { type: 'expense', amount: 1000, category: '食費', date: '2026-12-01', memo: 'サンプル' },
+    { type: 'expense', amount: 300000, category: '食費', date: '2026-11-20', memo: 'サンプル' },
+    { type: 'income', amount: 200000, category: '給与', date: '2026-12-10', memo: 'サンプル' },
+    { type: 'expense', amount: 60000, category: '住まい', date: '2026-12-12', memo: 'サンプル' },
+    { type: 'expense', amount: 28000, category: '食費', date: '2026-12-14', memo: 'サンプル' },
   ]);
   const res = await get('funds-secret-token');
   body = await res.json();
   assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.deepEqual(Object.keys(body).sort(), ['amount', 'from', 'to']);
-  assert.equal(body.amount, 50000);
-  assert.deepEqual([body.from, body.to], ['2026-11-01', '2026-11-30']);
+  assert.equal(body.amount, 200000 - 60000 - 28000 - 2000 * 17);
+  assert.deepEqual([body.from, body.to], ['2026-12-01', '2026-12-31']);
+  // 生活費の予想は、アプリの合言葉でだけ変えられる
+  const put = (token: string) => fetch(`${s.base}/api/money/living-estimate`, { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ amount: 100000 }) });
+  assert.equal((await put('funds-secret-token')).status, 401);
+  assert.equal((await put('app-secret-token')).status, 200);
+  assert.equal((await (await get('funds-secret-token')).json()).amount, 40000);
 });
 
 test('アプリ: 専用の合言葉を設定していなければ、開発部に回せるお金を渡す入口は無い', async (t) => {
