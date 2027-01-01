@@ -193,6 +193,8 @@ export function createAppServer(deps: ServerDeps): Server {
             payslips: money.payslips(month),
             withholdings: money.withholdings,
             payday: money.payday,
+            // 日付は端末の時刻で決める（サーバーの時刻だと、時差で前の日になることがある）
+            plan: money.plan(/^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('today') ?? '') ? url.searchParams.get('today')! : new Date().toISOString().slice(0, 10)),
             categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
           });
         }

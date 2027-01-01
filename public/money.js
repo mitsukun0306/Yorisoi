@@ -78,6 +78,49 @@ export function initMoney({ api, toast: showToast }) {
     $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  const md = (date) => { const [, m, d] = date.split('-').map(Number); return `${m}/${d}`; };
+  /** 今日あと使えるお金（期間の予算から固定費を取り置き、残りを残り日数で割ったもの） */
+  function renderPlan() {
+    const p = state.data.plan;
+    const big = $('plan-today');
+    const signed = (n) => `${n < 0 ? '−' : ''}${yen(n)}`;
+    $('budget-edit').textContent = p.source === 'manual' ? '予算を変える' : '予算を自分で決める';
+    const sourceText = {
+      manual: '自分で決めた額',
+      income: 'この期間に入った収入から自動',
+      estimate: `過去${p.basedOn}期間の収入のうち、一番少ない額から自動`,
+      none: '',
+    }[p.source];
+    $('budget-text').textContent = p.budget === null ? '' : `予算 ${yen(p.budget)}（${sourceText}）`;
+    const period = `${md(p.from)}〜${md(p.to)}${p.byPayday ? '（給料日から次の給料日の前日まで）' : '（暦の1か月。「給料日」を決めると、給料日で区切ります）'}`;
+    const warn = $('plan-warn');
+    if (p.budget === null) {
+      big.className = 'plan-today none';
+      big.textContent = 'まだ計算できません';
+      $('plan-daily').textContent = '収入の記録が足りないため、予算を自動で出せません。銀行の明細か給与明細を読み込むか、下の「予算を自分で決める」で決めてください。';
+      warn.hidden = true;
+      $('plan-rows').replaceChildren();
+    } else {
+      big.className = p.todayLeft < 0 ? 'plan-today minus' : 'plan-today';
+      big.textContent = signed(p.todayLeft);
+      $('plan-daily').textContent = `今日の予算 ${yen(p.daily)}　今日使った額 ${yen(p.spentToday)}　残り${p.daysLeft}日`;
+      warn.hidden = p.periodLeft >= 0 && p.todayLeft >= 0;
+      warn.textContent = p.periodLeft < 0
+        ? `このままだと、次の期間までに ${yen(p.periodLeft)} 足りません。これ以上使うと、収支がマイナスになります。`
+        : `今日の予算を ${yen(p.todayLeft)} 超えています。超えた分は、明日からの1日の予算が減ります。`;
+      const rows = [['期間の予算', p.budget], ['固定費（払った分）', -p.fixedPaid], ['固定費（これから払う見込み）', -p.fixedUpcoming], ['固定費以外で使った額', -p.spent], ['期間の終わりまでに使える残り', p.periodLeft]];
+      $('plan-rows').replaceChildren(...rows.flatMap(([name, amount], i) => {
+        const dt = document.createElement('dt');
+        dt.textContent = name;
+        const dd = document.createElement('dd');
+        dd.textContent = signed(amount);
+        if (i === rows.length - 1) { dt.className = 'strong'; dd.className = 'strong'; }
+        return [dt, dd];
+      }));
+    }
+    $('plan-fresh').textContent = `期間: ${period}。${p.lastExpenseDate ? `支出は ${md(p.lastExpenseDate)} の分まで記録されています。それより後に使ったお金は、明細を読み込むか手で記録するまで、ここに反映されません。` : '支出の記録がまだありません。'}固定費は「住まい・水道光熱・通信・サブスク」で、過去3期間の一番多い額を見込んでいます。`;
+  }
+
   function renderSummary() {
     const { summary, monthlyBudget } = state.data;
     $('sum-income').textContent = yen(summary.income);
@@ -97,27 +140,7 @@ export function initMoney({ api, toast: showToast }) {
       extra.length ? `このほかに、${extra.join('、')} あります。` : '',
     ].join('');
 
-    const bar = $('budget-bar');
-    $('budget-edit').textContent = monthlyBudget === null ? '予算を決める' : '変える';
-    if (monthlyBudget === null) {
-      $('budget-text').textContent = '予算は決めていません';
-      bar.hidden = true;
-      return;
-    }
-    const left = monthlyBudget - summary.expense;
-    // 今月を見ているときは、月末までの残り日数（今日を含む）で割った「1日あたり」も出す
-    let pace = '';
-    if (left > 0 && state.month === today().slice(0, 7)) {
-      const [y, m] = state.month.split('-').map(Number);
-      const daysLeft = new Date(y, m, 0).getDate() - new Date().getDate() + 1;
-      pace = `（月末まで${daysLeft}日、1日あたり ${yen(Math.floor(left / daysLeft))}）`;
-    }
-    $('budget-text').textContent = left >= 0
-      ? `予算 ${yen(monthlyBudget)}：あと ${yen(left)} 使えます${pace}`
-      : `予算 ${yen(monthlyBudget)}：${yen(left)} 超えています`;
-    bar.hidden = false;
-    bar.classList.toggle('over', left < 0);
-    bar.firstElementChild.style.width = `${Math.min(100, (summary.expense / monthlyBudget) * 100)}%`;
+    renderPlan();
   }
 
   function renderBreakdown() {
@@ -579,7 +602,7 @@ export function initMoney({ api, toast: showToast }) {
   };
 
   async function load() {
-    state.data = await api(`/api/money?month=${state.month}`);
+    state.data = await api(`/api/money?month=${state.month}&today=${today()}`);
     render();
   }
 
@@ -638,7 +661,7 @@ export function initMoney({ api, toast: showToast }) {
     const form = $('budget-form');
     form.hidden = !form.hidden;
     if (!form.hidden) {
-      $('budget-input').value = state.data?.monthlyBudget ?? '';
+      $('budget-input').value = state.data?.monthlyBudget ?? state.data?.plan?.budget ?? '';
       $('budget-input').focus();
     }
   };
@@ -647,7 +670,7 @@ export function initMoney({ api, toast: showToast }) {
       await api('/api/money/budget', { method: 'PUT', body: JSON.stringify({ amount }) });
       $('budget-form').hidden = true;
       await load();
-      toast(amount === null ? '予算をなしにしました' : `予算を ${yen(amount)} にしました`);
+      toast(amount === null ? '予算を自動の計算に戻しました' : `予算を ${yen(amount)} にしました`);
     } catch (err) {
       toast(err.message, true);
     }
@@ -678,6 +701,13 @@ export function initMoney({ api, toast: showToast }) {
     return saveBudget(amount);
   };
   $('budget-clear').onclick = () => saveBudget(null);
+  // 使ったその場で記録できるよう、手入力の欄を開いて金額にカーソルを置く
+  $('plan-record').onclick = () => {
+    $('manual').open = true;
+    if (state.editing === null) { setType('expense'); $('entry-date').value = today(); }
+    $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('entry-amount').focus({ preventScroll: true });
+  };
 
   // ---- 明細の読み込み：ファイルを選ぶ → AIが候補を作る → 確かめて記録 ----
   const imp = { candidates: [], payslips: [], withholdings: [], busy: false };

@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
 import { parsePaydayRule, paydayForWorkMonth, paydayOf, type PaydayRule } from './payday.ts';
+import { spendingPlan, type SpendingPlan } from './plan.ts';
 import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
 
 export { isUserCategory, normalizeName };
@@ -70,7 +71,7 @@ export interface MonthSummary {
 interface MoneyData {
   version: 1;
   entries: Record<string, MoneyEntry>;
-  /** 1か月の支出の予算（円）。決めていなければ null */
+  /** 本人が手で決めた、1期間（給料日から次の給料日まで。給料日が未設定なら1か月）に使う予算（円）。null なら収入から自動で出す */
   monthlyBudget: number | null;
   /** 名前で決めるルール */
   rules: Rule[];
@@ -293,6 +294,11 @@ export class MoneyStore {
     return [...new Set(Object.values(this.data.entries).filter((e) => e.type === 'income' && e.amount === net && !e.payslipId && !e.transferIn).map((e) => e.date))]
       .sort((a, b) => b.localeCompare(a))
       .slice(0, 5);
+  }
+
+  /** 今日あといくら使えるか（today は端末の日付 YYYY-MM-DD）。 */
+  plan(today: string): SpendingPlan {
+    return spendingPlan({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, manualBudget: this.data.monthlyBudget, today });
   }
 
   get payday(): PaydayRule | null {
