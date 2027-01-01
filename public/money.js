@@ -18,7 +18,21 @@ function parseYen(text) {
   return /^\d{1,13}$/.test(digits) && Number(digits) > 0 ? Number(digits) : null;
 }
 
-export function initMoney({ api, toast }) {
+const ERROR_LOG_KEY = 'yorisoi-money-errors';
+
+export function initMoney({ api, toast: showToast }) {
+  // エラーのお知らせは、消えたあとも別の画面で見返せるよう、この端末の中に残す（サーバーには送らない）
+  const errorLog = {
+    list: (() => { try { const v = JSON.parse(localStorage.getItem(ERROR_LOG_KEY) ?? '[]'); return Array.isArray(v) ? v.slice(0, 20) : []; } catch { return []; } })(),
+    save() { try { localStorage.setItem(ERROR_LOG_KEY, JSON.stringify(this.list)); } catch { /* 保存できなくても、画面を開いているあいだは見られる */ } },
+    add(text) { this.list = [{ at: Date.now(), text: String(text).slice(0, 600) }, ...this.list].slice(0, 20); this.save(); },
+    clear() { this.list = []; this.save(); },
+  };
+  const toast = (message, isError = false) => {
+    if (isError) { errorLog.add(message); renderIssues(); }
+    showToast(message, isError);
+  };
+
   const state = { month: today().slice(0, 7), data: null, type: 'expense', editing: null, deleteArmed: null };
 
   function renderCategoryOptions(selected) {
@@ -364,34 +378,82 @@ export function initMoney({ api, toast }) {
     'salary-amount-mismatch': () => '給与明細の支給日の近くに、手取りと金額の違う給与の入金があります。二重に数えないよう、この給与明細は収入に足していません。入金と給与明細のどちらかの金額・日付が違っていないか確かめ、違うほうを直すか削除してください。',
     'unknown-source': () => '振替の入金ですが、出どころの出金が見つかりません。出金側の口座の明細を読み込むか、「自分の口座」にこの口座を登録してください。いまは収入に数えていません。',
   };
+  const ISSUE_TITLE = {
+    'unknown-destination': '振り込み先が分からない振替',
+    'no-destination-statement': '振り込み先の明細がまだ無い振替',
+    'no-matching-deposit': '振り込み先の明細に入金が見つからない振替',
+    'unknown-source': '出どころが分からない振替の入金',
+    'salary-amount-mismatch': '入金と金額が合わない給与明細',
+  };
+  function issueNode(i) {
+    const li = document.createElement('li');
+    const head = document.createElement('div');
+    head.className = 'issue-head';
+    const memo = document.createElement('span');
+    memo.className = 'memo';
+    const [y, m, d] = i.date.split('-').map(Number);
+    memo.textContent = `${y}/${m}/${d}　${i.memo ?? '（メモなし）'}`;
+    const amount = document.createElement('span');
+    amount.className = 'amount';
+    amount.textContent = `${i.type === 'income' ? '＋' : '−'}${yen(i.amount)}`;
+    head.append(memo, amount);
+    li.append(head);
+    return li;
+  }
   function renderIssues() {
-    const issues = state.data.issues ?? [];
-    $('issues-card').hidden = issues.length === 0;
+    const issues = state.data?.issues ?? [];
+    const errors = errorLog.list;
+    // メインの画面には件数の1行だけを出し、中身は別の画面で見る
+    const parts = [];
+    if (issues.length) parts.push(`確認が必要な取引 ${issues.length}件`);
+    if (errors.length) parts.push(`エラーの記録 ${errors.length}件`);
+    $('issues-open').hidden = parts.length === 0;
+    $('issues-open').replaceChildren(parts.join('・'), Object.assign(document.createElement('span'), { textContent: '見る ›' }));
     $('issues-count').textContent = `（${issues.length}件）`;
-    $('issues-list').replaceChildren(...issues.slice(0, 30).map((i) => {
-      const li = document.createElement('li');
-      const head = document.createElement('div');
-      head.className = 'issue-head';
-      const memo = document.createElement('span');
-      memo.className = 'memo';
-      const [y, m, d] = i.date.split('-').map(Number);
-      memo.textContent = `${y}/${m}/${d}　${i.memo ?? '（メモなし）'}`;
-      const amount = document.createElement('span');
-      amount.className = 'amount';
-      amount.textContent = `${i.type === 'income' ? '＋' : '−'}${yen(i.amount)}`;
-      head.append(memo, amount);
+    $('issues-none').hidden = issues.length > 0;
+    // 同じ原因のものをまとめ、説明は原因ごとに1回だけ出す（相手の口座ごとに分ける）
+    const groups = new Map();
+    for (const i of issues) {
+      const key = `${i.issue}\n${i.accountName ?? ''}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(i);
+    }
+    $('issues-list').replaceChildren(...[...groups.values()].flatMap((list) => {
+      const first = list[0];
+      const title = document.createElement('p');
+      title.className = 'issue-group';
+      title.textContent = `${ISSUE_TITLE[first.issue] ?? '確認が必要'}${first.accountName ? `（${first.accountName}）` : ''}　${list.length}件`;
       const why = document.createElement('p');
       why.className = 'issue-why';
-      why.textContent = (ISSUE_TEXT[i.issue] ?? (() => '確認してください。'))(i.accountName ?? '');
-      li.append(head, why);
+      why.textContent = (ISSUE_TEXT[first.issue] ?? (() => '確認してください。'))(first.accountName ?? '');
+      const ul = document.createElement('ul');
+      ul.className = 'issue-list';
+      ul.append(...list.slice(0, 30).map(issueNode));
+      if (list.length > 30) ul.append(Object.assign(document.createElement('li'), { textContent: `ほか ${list.length - 30} 件` }));
+      return [title, why, ul];
+    }));
+    $('errors-count').textContent = `（${errors.length}件）`;
+    $('errors-none').hidden = errors.length > 0;
+    $('errors-clear').hidden = errors.length === 0;
+    $('errors-list').replaceChildren(...errors.map((e) => {
+      const li = document.createElement('li');
+      const time = document.createElement('div');
+      time.className = 'issue-time';
+      const t = new Date(e.at);
+      time.textContent = `${t.getMonth() + 1}/${t.getDate()} ${pad(t.getHours())}:${pad(t.getMinutes())}`;
+      const text = document.createElement('div');
+      text.textContent = e.text;
+      li.append(time, text);
       return li;
     }));
-    if (issues.length > 30) {
-      const more = document.createElement('li');
-      more.textContent = `ほか ${issues.length - 30} 件`;
-      $('issues-list').append(more);
-    }
   }
+  const showIssues = (on) => {
+    $('money').classList.toggle('show-issues', on);
+    scrollTo(0, 0);
+  };
+  $('issues-open').onclick = () => showIssues(true);
+  $('issues-back').onclick = () => showIssues(false);
+  $('errors-clear').onclick = () => { errorLog.clear(); renderIssues(); };
   function renderAccounts() {
     const accounts = state.data.accounts ?? [];
     $('accounts-count').textContent = accounts.length ? `（${accounts.length}件）` : '';

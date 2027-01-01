@@ -85,10 +85,25 @@
         </div>
       </div>
 
-      <div id="issues-card" class="card issues" hidden>
-        <h3>確認が必要な取引 <span id="issues-count"></span></h3>
-        <p class="help">自分の口座あての振替や給与明細のうち、相手の明細と合わなかったものです（全期間）。</p>
-        <ul id="issues-list" class="issue-list"></ul>
+      <button id="issues-open" type="button" class="issues-open" hidden></button>
+
+      <div id="issues-view" class="issues-view">
+        <button id="issues-back" type="button" class="ghost">‹ お金に戻る</button>
+        <div id="issues-card" class="card issues">
+          <h3>確認が必要な取引 <span id="issues-count"></span></h3>
+          <p class="help">自分の口座あての振替や給与明細のうち、相手の明細と合わなかったものです（全期間）。</p>
+          <p id="issues-none" class="help">いまはありません。</p>
+          <div id="issues-list"></div>
+        </div>
+        <div class="card">
+          <h3>エラーの記録 <span id="errors-count"></span></h3>
+          <p class="help">この端末で出たエラーのお知らせを、新しい順に20件まで残しています（この端末の中だけに保存します）。</p>
+          <p id="errors-none" class="help">いまはありません。</p>
+          <ul id="errors-list" class="issue-list"></ul>
+          <div class="reply-actions">
+            <button id="errors-clear" type="button" class="ghost small">記録を消す</button>
+          </div>
+        </div>
       </div>
 
       <div id="payslips-card" class="card" hidden>
