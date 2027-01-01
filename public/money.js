@@ -71,9 +71,14 @@ export function initMoney({ api, toast }) {
     const bal = $('sum-balance');
     bal.textContent = `${summary.balance < 0 ? '−' : ''}${yen(summary.balance)}`;
     bal.className = summary.balance < 0 ? 'minus' : '';
+    // 合計に数えていないものは、別枠で知らせる
+    const extra = [];
+    if (summary.excludedIncome) extra.push(`収入に数えない入金（仕送りなど）が ${yen(summary.excludedIncome)}`);
+    if (summary.excludedExpense) extra.push(`支出に数えない出金（ルールで別枠にしたもの）が ${yen(summary.excludedExpense)}`);
+    if (summary.transferOut) extra.push(`自分の口座あての振替が ${yen(summary.transferOut)}`);
     const ex = $('sum-excluded');
-    ex.hidden = !summary.excludedIncome;
-    ex.textContent = `このほかに、収入に数えない入金（仕送りなど）が ${yen(summary.excludedIncome)} あります。`;
+    ex.hidden = extra.length === 0;
+    ex.textContent = `このほかに、${extra.join('、')} あります。`;
 
     const bar = $('budget-bar');
     $('budget-edit').textContent = monthlyBudget === null ? '予算を決める' : '変える';
@@ -148,11 +153,12 @@ export function initMoney({ api, toast }) {
       li.querySelector('.entry-memo').textContent = e.memo ?? '';
       const amount = li.querySelector('.entry-amount');
       amount.textContent = `${e.type === 'income' ? '＋' : '−'}${yen(e.amount)}`;
-      if (e.type === 'income') amount.classList.add(e.excluded ? 'excluded' : 'plus');
-      if (e.excluded) {
+      if (e.excluded) amount.classList.add('excluded');
+      else if (e.type === 'income') amount.classList.add('plus');
+      if (e.excluded || e.issue) {
         const tag = document.createElement('span');
         tag.className = 'entry-source';
-        tag.textContent = '収入に数えない';
+        tag.textContent = e.issue ? '要確認' : e.transferAccountId || e.transferIn ? '振替（数えない）' : '合計に数えない';
         li.querySelector('.entry-category').append(tag);
       }
       li.querySelector('.edit').onclick = () => startEdit(e);
@@ -202,7 +208,7 @@ export function initMoney({ api, toast }) {
       text.textContent = r.keywords.join('、');
       const cat = document.createElement('span');
       cat.className = 'rule-category';
-      cat.textContent = `カテゴリ: ${r.category}`;
+      cat.textContent = `${r.applies === 'expense' ? '出金' : '入金'} → ${r.category}${r.exclude ? '（合計に数えない）' : ''}`;
       text.append(cat);
       const del = document.createElement('button');
       del.type = 'button';
@@ -220,8 +226,101 @@ export function initMoney({ api, toast }) {
       li.append(text, del);
       return li;
     }));
+    renderAccounts();
+    renderIssues();
     renderUpdate();
   }
+
+  // ---- 自分の口座と、確認が必要な取引 ----
+  const ISSUE_TEXT = {
+    'unknown-destination': () => '振替ですが、振り込み先が分かりません。「自分の口座」に振り込み先を登録するか、カテゴリを直してください。いまは支出に数えています。',
+    'no-destination-statement': (n) => `振り込み先「${n}」の、この時期の明細がまだ読み込まれていません。${n}の明細を、口座に「${n}」を選んで読み込んでください。`,
+    'no-matching-deposit': (n) => `振り込み先「${n}」の明細に、対応する入金（同じ金額・近い日付）が見つかりません。`,
+    'unknown-source': () => '振替の入金ですが、出どころの出金が見つかりません。出金側の口座の明細を読み込むか、「自分の口座」にこの口座を登録してください。いまは収入に数えていません。',
+  };
+  function renderIssues() {
+    const issues = state.data.issues ?? [];
+    $('issues-card').hidden = issues.length === 0;
+    $('issues-count').textContent = `（${issues.length}件）`;
+    $('issues-list').replaceChildren(...issues.slice(0, 30).map((i) => {
+      const li = document.createElement('li');
+      const head = document.createElement('div');
+      head.className = 'issue-head';
+      const memo = document.createElement('span');
+      memo.className = 'memo';
+      const [y, m, d] = i.date.split('-').map(Number);
+      memo.textContent = `${y}/${m}/${d}　${i.memo ?? '（メモなし）'}`;
+      const amount = document.createElement('span');
+      amount.className = 'amount';
+      amount.textContent = `${i.type === 'income' ? '＋' : '−'}${yen(i.amount)}`;
+      head.append(memo, amount);
+      const why = document.createElement('p');
+      why.className = 'issue-why';
+      why.textContent = (ISSUE_TEXT[i.issue] ?? (() => '確認してください。'))(i.accountName ?? '');
+      li.append(head, why);
+      return li;
+    }));
+    if (issues.length > 30) {
+      const more = document.createElement('li');
+      more.textContent = `ほか ${issues.length - 30} 件`;
+      $('issues-list').append(more);
+    }
+  }
+  function renderAccounts() {
+    const accounts = state.data.accounts ?? [];
+    $('accounts-count').textContent = accounts.length ? `（${accounts.length}件）` : '';
+    $('accounts-list').replaceChildren(...accounts.map((a) => {
+      const li = document.createElement('li');
+      const text = document.createElement('span');
+      text.className = 'rule-text';
+      text.textContent = a.name;
+      const sub = document.createElement('span');
+      sub.className = 'rule-category';
+      sub.textContent = `明細での書かれ方: ${a.keywords.join('、')}`;
+      text.append(sub);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ghost small';
+      del.textContent = '削除';
+      del.onclick = async () => {
+        try {
+          await api(`/api/money/accounts/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+          await load();
+          toast('口座を削除しました。下の「今の記録を更新する」で記録にも反映できます');
+        } catch (err) {
+          toast(err.message, true);
+        }
+      };
+      li.append(text, del);
+      return li;
+    }));
+    // 明細の確認画面の「この明細の口座」
+    const select = $('import-account');
+    const current = select.value;
+    select.replaceChildren(new Option('選ばない（口座が分からない・登録していない）', ''), ...accounts.map((a) => new Option(a.name, a.id)));
+    if (accounts.some((a) => a.id === current)) select.value = current;
+  }
+  $('account-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const keywords = $('account-keywords').value.split(/[、,，\n]/).map((k) => k.trim()).filter(Boolean);
+    try {
+      await api('/api/money/accounts', { method: 'POST', body: JSON.stringify({ name: $('account-name').value, keywords }) });
+      $('account-name').value = '';
+      $('account-keywords').value = '';
+      await load();
+      toast('登録しました。今ある記録には、下の「今の記録を更新する」で反映できます');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  // 対象を切り替えたら、よくある設定に合わせる（入金: 仕送りとして数えない / 出金: カテゴリだけ付けて数える）
+  $('rule-applies').onchange = () => {
+    const income = $('rule-applies').value === 'income';
+    $('rule-exclude').checked = income;
+    $('rule-exclude-line').hidden = !income; // 出金は、ほかの支出と同じく必ず数える
+    if (income && !$('rule-category').value) $('rule-category').value = '仕送り';
+    if (!income && $('rule-category').value === '仕送り') $('rule-category').value = '';
+  };
   function renderUpdate() {
     const btn = $('reapply-btn');
     btn.classList.toggle('danger', reapply.armed);
@@ -235,7 +334,7 @@ export function initMoney({ api, toast }) {
     ev.preventDefault();
     const keywords = $('rule-keywords').value.split(/[、,，\n]/).map((k) => k.trim()).filter(Boolean);
     try {
-      await api('/api/money/rules', { method: 'POST', body: JSON.stringify({ keywords, category: $('rule-category').value }) });
+      await api('/api/money/rules', { method: 'POST', body: JSON.stringify({ keywords, category: $('rule-category').value, applies: $('rule-applies').value, exclude: $('rule-exclude').checked }) });
       $('rule-keywords').value = '';
       await load();
       toast('登録しました。今ある記録には、下の「今の記録を更新する」で反映できます');
@@ -257,9 +356,9 @@ export function initMoney({ api, toast }) {
         const plan = await api('/api/money/reapply', { method: 'POST', body: JSON.stringify({ dryRun: true }) });
         const aiCount = ai ? plan.ai.targets : 0;
         if (plan.changed === 0 && aiCount === 0) {
-          return toast(ai ? 'AIで付け直せる記録がなく、ルールで変わるものもありません' : '今の記録は、すでに設定どおりです（変わるものはありません）');
+          return toast(ai ? 'AIで付け直せる記録がなく、設定の反映で変わるものもありません' : '今の記録は、すでに設定どおりです（変わるものはありません）');
         }
-        const lines = [`ルールの反映で ${plan.changed} 件が変わります。`];
+        const lines = [`設定の反映で ${plan.changed} 件が変わります。`];
         if (plan.keptManual) lines.push(`自分で決めたカテゴリの ${plan.keptManual} 件は、カテゴリを変えません。`);
         if (aiCount) lines.push(`AIには ${aiCount} 件のメモと金額を送ります。料金の目安は約 ${plan.ai.estimateYen} 円です（概算）。数分かかることがあります。`);
         $('update-plan').textContent = lines.join(' ');
@@ -275,7 +374,7 @@ export function initMoney({ api, toast }) {
       renderUpdate();
       const r = await api('/api/money/reapply', { method: 'POST', body: JSON.stringify({ ai }) });
       await load();
-      const parts = [`ルールで ${r.changed} 件を更新しました`];
+      const parts = [`設定の反映で ${r.changed} 件を更新しました`];
       if (r.aiTargets) parts.push(`AIが ${r.aiTargets} 件を見直し、${r.aiChanged} 件のカテゴリを変えました`);
       toast(parts.join('。'));
     } catch (err) {
@@ -406,7 +505,8 @@ export function initMoney({ api, toast }) {
       const date = li.querySelector('.candidate-date');
       const [y, m, d] = c.date.split('-').map(Number);
       date.textContent = `${y}/${m}/${d}`;
-      if (c.excluded) date.append('　収入に数えない');
+      if (c.transfer) date.append('　自分の口座あての振替（支出に数えない）');
+      else if (c.excluded) date.append('　合計に数えない');
       if (c.duplicate) {
         const dup = document.createElement('span');
         dup.className = 'dup';
@@ -459,12 +559,12 @@ export function initMoney({ api, toast }) {
     $('import-busy').hidden = true;
     try {
       const entries = picked.map(({ type, amount, category, date, memo, categoryEdited }) => ({ type, amount, category, date, memo, categoryEdited: categoryEdited === true }));
-      const { count } = await api('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ entries }) });
+      const { count, adopted } = await api('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ entries, accountId: $('import-account').value || undefined }) });
       imp.candidates = [];
       // 取り込んだ中で一番新しい月を表示する
       state.month = picked.map((c) => c.date.slice(0, 7)).sort().at(-1);
       await load();
-      toast(`${count} 件を記録しました`);
+      toast(`${count} 件を記録しました${adopted ? `（記録済みの ${adopted} 件には、口座だけを付けました）` : ''}`);
     } catch (err) {
       toast(err.message, true);
     } finally {

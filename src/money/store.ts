@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
+
+export { isUserCategory, normalizeName };
+export type { Account, Rule, TransferIssue };
 
 export type EntryType = 'income' | 'expense';
 
@@ -16,12 +20,24 @@ export interface MoneyEntry {
   memo?: string;
   /** 明細ファイルから取り込んだものには 'import' が入る（手入力には無い） */
   source?: 'import';
-  /** true なら、月の収入の合計に数えない（仕送りなど）。ルールから決まり、手では付けない */
+  /** どの口座の明細から取り込んだか（自分の口座の id）。手入力や、口座を選ばずに取り込んだものには無い */
+  accountId?: string;
+  /** true なら、月の収入・支出の合計に数えない（仕送り、自分の口座あての振替など）。設定から決まり、手では付けない */
   excluded?: true;
-  /** どのルールでカテゴリと excluded が決まったか */
+  /** どのルールでカテゴリと数え方が決まったか */
   ruleId?: string;
-  /** カテゴリを決めたのが本人（user）かAI（ai）か。本人が決めたものは、更新で上書きしない */
-  categoryBy?: 'user' | 'ai';
+  /** 自分の口座との振替のとき、相手の口座 */
+  transferAccountId?: string;
+  /** 振替の入金側（収入に数えない）の印 */
+  transferIn?: true;
+  /** 振替の相手の記録（出金と入金の対） */
+  pairId?: string;
+  /** 振替の突き合わせで見つかった問題 */
+  issue?: TransferIssue;
+  /** カテゴリを決めたのが本人（user）かAI（ai）かルール（rule）か。本人が決めたものは、更新で上書きしない */
+  categoryBy?: 'user' | 'ai' | 'rule';
+  /** ルールがカテゴリを付ける前のカテゴリ。ルールが外れたら、ここへ戻す */
+  baseCategory?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -31,6 +47,10 @@ export interface MonthSummary {
   expense: number;
   /** 収入に数えない入金（仕送りなど）の合計。income には含めていない */
   excludedIncome: number;
+  /** 支出に数えない出金（ルールで別枠にしたもの。投資など）の合計。expense には含めていない */
+  excludedExpense: number;
+  /** 自分の口座あての振替の合計。expense には含めていない */
+  transferOut: number;
   /** 収入 − 支出 */
   balance: number;
   /** 支出のカテゴリ別合計（多い順） */
@@ -44,63 +64,66 @@ interface MoneyData {
   entries: Record<string, MoneyEntry>;
   /** 1か月の支出の予算（円）。決めていなければ null */
   monthlyBudget: number | null;
-  /** 「この振込元からの入金は収入に数えない」というルール */
-  rules: IncomeRule[];
+  /** 名前で決めるルール */
+  rules: Rule[];
+  /** 自分の口座 */
+  accounts: Account[];
 }
 
-/** 収入に数えない振込元のルール。名前は表記がゆれるので、言葉を複数持てる（漢字とカナなど）。 */
-export interface IncomeRule {
+/** 確認が必要な取引（振替の行き先が分からない、振り込み先の明細が無い、など）。 */
+export interface MoneyIssue {
   id: string;
-  /** メモ（摘要）にこのどれかが含まれていたら当てはまる */
-  keywords: string[];
-  /** 当てはまった記録に付けるカテゴリ（例: 仕送り） */
-  category: string;
-}
-
-/**
- * 名前の照合用に表記をそろえる。明細では半角カナ・全角英数・空白の有無・小さい「ョ」の大小などがゆれるため、
- * 半角→全角カナ、ひらがな→カタカナ、小さいカナ→大きいカナにし、空白と区切りの記号を取り除く。
- */
-export function normalizeName(text: string): string {
-  const small = 'ァィゥェォッャュョヮヵヶ';
-  const large = 'アイウエオツヤユヨワカケ';
-  return text
-    .normalize('NFKC')
-    .replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
-    .replace(/[ァィゥェォッャュョヮヵヶ]/g, (c) => large[small.indexOf(c)])
-    .replace(/[\s・.,，、。()（）\-‐−ー_/]/g, '')
-    .toUpperCase();
+  date: string;
+  type: EntryType;
+  amount: number;
+  memo?: string;
+  issue: TransferIssue;
+  /** 振り込み先（または出どころ）の口座の名前。分からなければ無い */
+  accountName?: string;
 }
 
 const MAX_RULES = 50;
 
-function parseRuleInput(input: Record<string, unknown>): Omit<IncomeRule, 'id'> {
-  const list = Array.isArray(input.keywords) ? input.keywords : [];
+const MAX_ACCOUNTS = 30;
+
+function parseKeywords(raw: unknown, what: string): string[] {
+  const list = Array.isArray(raw) ? raw : [];
   const keywords = [...new Set(list.filter((k): k is string => typeof k === 'string').map((k) => k.trim()).filter(Boolean))];
-  if (keywords.length === 0) throw new MoneyInputError('振込元の名前を入力してください');
-  if (keywords.length > 10) throw new MoneyInputError('名前は1つのルールにつき10個までです');
+  if (keywords.length > 10) throw new MoneyInputError('名前は1つにつき10個までです');
   for (const k of keywords) {
     if (k.length > 40) throw new MoneyInputError('名前は40文字までです');
-    // 短すぎる言葉は、関係のない入金まで巻き込むので受け付けない
-    if (normalizeName(k).length < 2) throw new MoneyInputError(`「${k}」は短すぎます。2文字以上の名前にしてください`);
+    // 短すぎる言葉は、関係のない記録まで巻き込むので受け付けない
+    if (normalizeName(k).length < 2) throw new MoneyInputError(`「${k}」は短すぎます。${what}は2文字以上にしてください`);
   }
-  const category = typeof input.category === 'string' && input.category.trim() ? input.category.trim() : '仕送り';
-  if (category.length > MAX_CATEGORY) throw new MoneyInputError(`カテゴリは${MAX_CATEGORY}文字までです`);
-  return { keywords, category };
+  return keywords;
 }
 
-/**
- * カテゴリを本人が決めた記録か。更新（ルールやAIでの付け直し）で上書きしてはいけないものの目印。
- * categoryBy が無い古い記録は、手入力か、あとから直したものを本人が決めたとみなす。
- */
-export function isUserCategory(e: MoneyEntry): boolean {
-  if (e.categoryBy) return e.categoryBy === 'user';
-  return e.updatedAt !== undefined || e.source !== 'import';
+function parseRuleInput(input: Record<string, unknown>): Omit<Rule, 'id'> {
+  const keywords = parseKeywords(input.keywords, '名前');
+  if (keywords.length === 0) throw new MoneyInputError('名前を入力してください');
+  const applies = input.applies === 'expense' ? 'expense' : 'income';
+  // 何も指定が無ければ、これまでどおり「入金を仕送りとして収入に数えない」ルールになる
+  const category = typeof input.category === 'string' && input.category.trim() ? input.category.trim() : applies === 'income' ? '仕送り' : '';
+  if (!category) throw new MoneyInputError('付けるカテゴリを入力してください');
+  if (category.length > MAX_CATEGORY) throw new MoneyInputError(`カテゴリは${MAX_CATEGORY}文字までです`);
+  if (category === TRANSFER_CATEGORY) throw new MoneyInputError('「振替」は自分の口座あての移動に使います。自分の口座として登録してください');
+  const exclude = typeof input.exclude === 'boolean' ? input.exclude : applies === 'income';
+  return { keywords, category, applies, exclude };
+}
+
+function parseAccountInput(input: Record<string, unknown>): Omit<Account, 'id'> {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!name) throw new MoneyInputError('口座の名前を入力してください');
+  if (name.length > 30) throw new MoneyInputError('口座の名前は30文字までです');
+  // 照合に使う言葉が無ければ、口座の名前そのものを使う
+  const given = parseKeywords(input.keywords, '照合に使う名前');
+  const keywords = given.length > 0 ? given : parseKeywords([name], '口座の名前');
+  return { name, keywords };
 }
 
 /** ルールを今の記録に反映したときの結果。 */
 export interface ReapplyResult {
-  /** 「収入に数えない」の印やカテゴリが変わった件数 */
+  /** カテゴリや数え方（合計に数えない・振替・確認が必要、など）が変わった件数 */
   changed: number;
   /** 本人が決めたカテゴリだったため、カテゴリはそのままにした件数 */
   keptManual: number;
@@ -108,8 +131,8 @@ export interface ReapplyResult {
 
 /** 最初から用意してあるカテゴリ。画面の選択肢と、明細の解析でAIに選ばせる候補に使う。 */
 export const DEFAULT_CATEGORIES: Record<EntryType, string[]> = {
-  expense: ['食費', '日用品', '交通', '住まい', '水道・光熱', '通信', '医療', '交際', '趣味・娯楽', '衣服', '教育', 'サブスク', 'カード引き落とし', '振替', 'その他'],
-  income: ['給与', '賞与', '副収入', '返金', 'その他'],
+  expense: ['食費', '日用品', '交通', '住まい', '水道・光熱', '通信', '医療', '交際', '趣味・娯楽', '衣服', '教育', 'サブスク', '仮想通貨投資', 'カード引き落とし', '振替', 'その他'],
+  income: ['給与', '賞与', '副収入', '返金', '振替', 'その他'],
 };
 
 /** 入力の誤り。画面にそのまま出せる文面を持つ。 */
@@ -155,9 +178,11 @@ export function parseEntryInput(input: Record<string, unknown>): Omit<MoneyEntry
  * 受信箱とは別のファイルにして、受信箱側の整理（古いものの削除）の影響を受けないようにする。
  */
 export class MoneyStore {
-  private data: MoneyData = { version: 1, entries: {}, monthlyBudget: null, rules: [] };
+  private data: MoneyData = { version: 1, entries: {}, monthlyBudget: null, rules: [], accounts: [] };
   private readonly path: string;
   private saving: Promise<void> = Promise.resolve();
+  /** 直前の addMany で、新しく記録せず口座だけを付けた件数 */
+  lastAdopted = 0;
 
   constructor(path: string) {
     this.path = path;
@@ -166,7 +191,14 @@ export class MoneyStore {
   async load(): Promise<void> {
     try {
       const raw = JSON.parse(await readFile(this.path, 'utf8')) as Partial<MoneyData>;
-      this.data = { version: 1, entries: raw.entries ?? {}, monthlyBudget: raw.monthlyBudget ?? null, rules: raw.rules ?? [] };
+      this.data = {
+        version: 1,
+        entries: raw.entries ?? {},
+        monthlyBudget: raw.monthlyBudget ?? null,
+        // 以前のルールは「入金を収入に数えない」だけだったので、その意味で読み込む
+        rules: (raw.rules ?? []).map((r) => ({ ...r, applies: r.applies ?? 'income', exclude: r.exclude ?? true })),
+        accounts: raw.accounts ?? [],
+      };
     } catch (err) {
       // ファイルが壊れているときは、空で上書きしてしまわないよう起動を止める
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
@@ -185,14 +217,30 @@ export class MoneyStore {
     return this.saving;
   }
 
+  /** 新しい記録に設定を当てはめ、振替の突き合わせを全体でやり直す。 */
+  private settle(entries: MoneyEntry[]): void {
+    for (const e of entries) deriveOne(e, this.data.rules, this.data.accounts);
+    this.relink();
+  }
+
+  /** 振替の突き合わせを全体でやり直す（記録が増えた・減った・変わったあとに呼ぶ）。 */
+  relink(): void {
+    linkTransfers(Object.values(this.data.entries), this.data.accounts);
+  }
+
   add(input: Record<string, unknown>, now = new Date()): MoneyEntry {
-    const entry: MoneyEntry = this.withRule({ id: randomUUID(), ...parseEntryInput(input), categoryBy: 'user', createdAt: now.toISOString() });
+    const entry: MoneyEntry = { id: randomUUID(), ...parseEntryInput(input), categoryBy: 'user', createdAt: now.toISOString() };
     this.data.entries[entry.id] = entry;
+    this.settle([entry]);
     return entry;
   }
 
-  /** 明細から取り込んだ候補をまとめて記録する。1件でもおかしければ、何も記録しない。 */
-  addMany(inputs: Record<string, unknown>[], now = new Date()): MoneyEntry[] {
+  /**
+   * 明細から取り込んだ候補をまとめて記録する。1件でもおかしければ、何も記録しない。
+   * accountId は、その明細がどの口座のものか（自分の口座の id）。
+   */
+  addMany(inputs: Record<string, unknown>[], accountId?: string, now = new Date()): MoneyEntry[] {
+    if (accountId !== undefined && !this.data.accounts.some((a) => a.id === accountId)) throw new MoneyInputError('選んだ口座が見つかりません');
     const parsed = inputs.map((input, i) => {
       try {
         // 候補の画面で本人がカテゴリを選び直したものは、本人が決めたカテゴリとして覚えておく
@@ -201,9 +249,30 @@ export class MoneyStore {
         throw new MoneyInputError(`${i + 1}件目: ${(err as Error).message}`);
       }
     });
-    const entries = parsed.map((p): MoneyEntry => this.withRule({ id: randomUUID(), ...p, source: 'import', createdAt: now.toISOString() }));
+    // 口座を選ばずに取り込み済みの同じ行（日付・金額・向き・メモが同じ）は、二重に記録せず、口座だけを付ける
+    const adopted = new Set<string>();
+    const fresh = parsed.filter((p) => {
+      if (!accountId) return true;
+      const same = Object.values(this.data.entries).find(
+        (e) => !e.accountId && !adopted.has(e.id) && e.source === 'import' && e.date === p.date && e.amount === p.amount && e.type === p.type && (e.memo ?? '') === (p.memo ?? ''),
+      );
+      if (!same) return true;
+      same.accountId = accountId;
+      adopted.add(same.id);
+      return false;
+    });
+    this.lastAdopted = adopted.size;
+    const entries = fresh.map((p): MoneyEntry => ({ id: randomUUID(), ...p, source: 'import', ...(accountId ? { accountId } : {}), createdAt: now.toISOString() }));
     for (const e of entries) this.data.entries[e.id] = e;
+    this.settle([...entries, ...[...adopted].map((id) => this.data.entries[id])]);
     return entries;
+  }
+
+  /** 明細の候補に、いまの設定を当てはめるとどうなるか（画面の下見用。記録はしない）。 */
+  preview(c: { type: EntryType; amount: number; category: string; date: string; memo?: string }): { category: string; excluded: boolean; transfer: boolean } {
+    const e: MoneyEntry = { id: '', ...c, source: 'import', categoryBy: 'ai', createdAt: '' };
+    deriveOne(e, this.data.rules, this.data.accounts);
+    return { category: e.category, excluded: e.excluded === true, transfer: e.transferAccountId !== undefined };
   }
 
   /** 同じ日・同じ金額・同じ向き（収入/支出）の記録がすでにあるか。明細を二重に取り込むのを防ぐ目安。 */
@@ -214,17 +283,25 @@ export class MoneyStore {
   update(id: string, input: Record<string, unknown>, now = new Date()): MoneyEntry | undefined {
     const old = this.data.entries[id];
     if (!old) return undefined;
-    const entry: MoneyEntry = { id, ...parseEntryInput(input), ...(old.source ? { source: old.source } : {}), categoryBy: 'user', createdAt: old.createdAt, updatedAt: now.toISOString() };
-    // 「収入に数えない」かどうかは、直したあとの内容でルールから決め直す。カテゴリは手で決めたものを優先する
-    const rule = this.matchRule(entry);
-    if (rule) Object.assign(entry, { excluded: true, ruleId: rule.id });
+    const entry: MoneyEntry = {
+      id,
+      ...parseEntryInput(input),
+      ...(old.source ? { source: old.source } : {}),
+      ...(old.accountId ? { accountId: old.accountId } : {}),
+      categoryBy: 'user',
+      createdAt: old.createdAt,
+      updatedAt: now.toISOString(),
+    };
+    // 数え方は、直したあとの内容で設定から決め直す。カテゴリは手で決めたものを優先する
     this.data.entries[id] = entry;
+    this.settle([entry]);
     return entry;
   }
 
   remove(id: string): boolean {
     if (!this.data.entries[id]) return false;
     delete this.data.entries[id];
+    this.relink();
     return true;
   }
 
@@ -242,40 +319,30 @@ export class MoneyStore {
   summary(month: string): MonthSummary {
     const totals = { income: new Map<string, number>(), expense: new Map<string, number>() };
     let excludedIncome = 0;
+    let excludedExpense = 0;
+    let transferOut = 0;
     for (const e of this.list(month)) {
-      if (e.type === 'income' && e.excluded) excludedIncome += e.amount;
-      else totals[e.type].set(e.category, (totals[e.type].get(e.category) ?? 0) + e.amount);
+      if (!e.excluded) totals[e.type].set(e.category, (totals[e.type].get(e.category) ?? 0) + e.amount);
+      else if (e.type === 'expense' && e.transferAccountId) transferOut += e.amount;
+      else if (e.type === 'expense') excludedExpense += e.amount;
+      // 振替の入金（transferIn）は、ただの移動なので別枠にも出さない
+      else if (!e.transferIn) excludedIncome += e.amount;
     }
     const sorted = (m: Map<string, number>) =>
       [...m].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount || a.category.localeCompare(b.category, 'ja'));
     const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
     const income = sum(totals.income);
     const expense = sum(totals.expense);
-    return { income, expense, excludedIncome, balance: income - expense, expenseByCategory: sorted(totals.expense), incomeByCategory: sorted(totals.income) };
+    return { income, expense, excludedIncome, excludedExpense, transferOut, balance: income - expense, expenseByCategory: sorted(totals.expense), incomeByCategory: sorted(totals.income) };
   }
 
-  /** 当てはまるルールを探す。対象は入金だけ。 */
-  matchRule(e: { type: EntryType; memo?: string }): IncomeRule | undefined {
-    if (e.type !== 'income' || !e.memo) return undefined;
-    const memo = normalizeName(e.memo);
-    return this.data.rules.find((r) => r.keywords.some((k) => memo.includes(normalizeName(k))));
-  }
-
-  /** 新しく記録するものにルールを当てはめる。 */
-  private withRule(entry: MoneyEntry): MoneyEntry {
-    const rule = this.matchRule(entry);
-    if (!rule) return entry;
-    // 本人が選んだカテゴリはそのままにし、「収入に数えない」の印だけ付ける
-    return { ...entry, ...(isUserCategory(entry) ? {} : { category: rule.category }), excluded: true, ruleId: rule.id };
-  }
-
-  get rules(): IncomeRule[] {
+  get rules(): Rule[] {
     return this.data.rules;
   }
 
-  addRule(input: Record<string, unknown>): IncomeRule {
+  addRule(input: Record<string, unknown>): Rule {
     if (this.data.rules.length >= MAX_RULES) throw new MoneyInputError(`ルールは${MAX_RULES}個までです`);
-    const rule: IncomeRule = { id: randomUUID(), ...parseRuleInput(input) };
+    const rule: Rule = { id: randomUUID(), ...parseRuleInput(input) };
     this.data.rules.push(rule);
     return rule;
   }
@@ -286,44 +353,58 @@ export class MoneyStore {
     return this.data.rules.length < before;
   }
 
+  get accounts(): Account[] {
+    return this.data.accounts;
+  }
+
+  addAccount(input: Record<string, unknown>): Account {
+    if (this.data.accounts.length >= MAX_ACCOUNTS) throw new MoneyInputError(`口座は${MAX_ACCOUNTS}個までです`);
+    const parsed = parseAccountInput(input);
+    if (this.data.accounts.some((a) => a.name === parsed.name)) throw new MoneyInputError('同じ名前の口座がすでにあります');
+    const account: Account = { id: randomUUID(), ...parsed };
+    this.data.accounts.push(account);
+    return account;
+  }
+
+  removeAccount(id: string): boolean {
+    const before = this.data.accounts.length;
+    this.data.accounts = this.data.accounts.filter((a) => a.id !== id);
+    return this.data.accounts.length < before;
+  }
+
+  /** 確認が必要な取引（全期間。新しい日付が先）。 */
+  issues(): MoneyIssue[] {
+    const name = (id?: string) => this.data.accounts.find((a) => a.id === id)?.name;
+    return Object.values(this.data.entries)
+      .filter((e) => e.issue !== undefined)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
+      .map((e) => ({ id: e.id, date: e.date, type: e.type, amount: e.amount, ...(e.memo ? { memo: e.memo } : {}), issue: e.issue!, ...(name(e.transferAccountId) ? { accountName: name(e.transferAccountId) } : {}) }));
+  }
+
   /**
-   * いまのルールを、すでにある記録すべてに当てはめ直す。
-   * 「収入に数えない」の印はルールだけで決まるので、全件で付け直す。
+   * いまの設定（名前で決めるルール・自分の口座）を、すでにある記録すべてに当てはめ直し、振替の突き合わせもやり直す。
    * カテゴリは、本人が決めた記録では変えない。
    * dryRun なら、何件変わるかを数えるだけで書き換えない。
    */
   reapplyRules(dryRun = false): ReapplyResult {
-    const result: ReapplyResult = { changed: 0, keptManual: 0 };
-    for (const e of Object.values(this.data.entries)) {
-      const rule = this.matchRule(e);
-      const manual = isUserCategory(e);
-      const next: { excluded?: true; ruleId?: string; category: string } = { category: e.category };
-      if (rule) {
-        next.excluded = true;
-        next.ruleId = rule.id;
-        if (!manual) next.category = rule.category;
-        else if (e.category !== rule.category) result.keptManual++;
-      } else if (e.ruleId && !manual) {
-        // ルールが消えた・合わなくなった記録。ルールが付けたカテゴリのままなら「その他」に戻す
-        next.category = 'その他';
-      }
-      if (next.excluded === e.excluded && next.ruleId === e.ruleId && next.category === e.category) continue;
-      result.changed++;
-      if (dryRun) continue;
-      e.category = next.category;
-      if (next.excluded) Object.assign(e, { excluded: true, ruleId: next.ruleId });
-      else {
-        delete e.excluded;
-        delete e.ruleId;
-      }
+    const next = structuredClone(Object.values(this.data.entries));
+    let keptManual = 0;
+    for (const e of next) if (deriveOne(e, this.data.rules, this.data.accounts)) keptManual++;
+    linkTransfers(next, this.data.accounts);
+    const watched = ['category', 'excluded', 'ruleId', 'transferAccountId', 'transferIn', 'pairId', 'issue'] as const;
+    let changed = 0;
+    for (const e of next) {
+      const old = this.data.entries[e.id];
+      if (watched.some((k) => old[k] !== e[k])) changed++;
+      if (!dryRun) this.data.entries[e.id] = e;
     }
-    return result;
+    return { changed, keptManual };
   }
 
   /** AIでカテゴリを付け直してよい記録（本人が決めたもの・ルールで決まったもの・メモが無いものは除く）。 */
   recategorizeTargets(): MoneyEntry[] {
     return Object.values(this.data.entries)
-      .filter((e) => !isUserCategory(e) && !e.ruleId && Boolean(e.memo))
+      .filter((e) => !isUserCategory(e) && e.categoryBy !== 'rule' && !e.ruleId && !e.transferAccountId && Boolean(e.memo))
       .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
   }
 

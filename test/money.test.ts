@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { MoneyInputError, MoneyStore, normalizeName } from '../src/money/store.ts';
 import { tempFile } from './helpers.ts';
 
@@ -195,4 +195,151 @@ test('お金: 短すぎる名前や空のルールは受け付けない', async 
   const store = new MoneyStore(await tempFile('money.json'));
   for (const keywords of [[], ['  '], ['ア'], ['・ '], 'ヤマダ']) assert.throws(() => store.addRule({ keywords }), MoneyInputError, JSON.stringify(keywords));
   assert.equal(store.rules.length, 0);
+});
+
+// ---- 出金のルールと、自分の口座あての振替（名前はすべて架空） ----
+const bankRow = (over: Record<string, unknown>) => ({ type: 'expense', amount: 5000, category: 'その他', date: '2026-12-10', memo: '', ...over });
+
+test('お金: 出金のルールでカテゴリを付けられる。合計に数えるかは切り替えられ、更新で今の記録に反映される', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const rule = store.addRule({ keywords: ['サンプル取引所', 'ｻﾝﾌﾟﾙﾄﾘﾋｷｼﾞﾖ'], applies: 'expense', category: '投資テスト', exclude: false });
+  const [a] = store.addMany([bankRow({ amount: 30000, memo: '振込 ｻﾝﾌﾟﾙﾄﾘﾋｷｼﾞｮ(ｶ' }), bankRow({ type: 'income', memo: 'サンプル取引所 出金' })]);
+  assert.equal(a.category, '投資テスト');
+  assert.equal(a.excluded, undefined);
+  let s = store.summary('2026-12');
+  assert.deepEqual([s.expense, s.excludedExpense, s.income], [30000, 0, 5000]); // 入金には当たらない
+
+  // 「合計に数えない」に切り替えて更新
+  store.removeRule(rule.id);
+  store.addRule({ keywords: ['サンプル取引所', 'サンプルトリヒキジョ'], applies: 'expense', category: '投資テスト', exclude: true });
+  assert.equal(store.summary('2026-12').expense, 30000); // 更新するまでは変わらない
+  assert.deepEqual(store.reapplyRules(), { changed: 1, keptManual: 0 });
+  s = store.summary('2026-12');
+  assert.deepEqual([s.expense, s.excludedExpense], [0, 30000]);
+  assert.deepEqual(s.expenseByCategory, []);
+  assert.throws(() => store.addRule({ keywords: ['サンプル'], applies: 'expense' }), MoneyInputError); // 出金はカテゴリが必要
+  assert.throws(() => store.addRule({ keywords: ['サンプル'], applies: 'expense', category: '振替' }), MoneyInputError);
+});
+
+test('お金: 自分の口座あての振替は支出に数えず、振り込み先の明細の入金と突き合わせる', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const bank = store.addAccount({ name: 'サンプル銀行' });
+  const pay = store.addAccount({ name: 'サンプルペイ', keywords: ['サンプルペイ', 'SAMPLEPAY'] });
+
+  // 銀行の明細だけを読み込んだ段階: 振り込み先の明細が無いので、確認が必要
+  const [out] = store.addMany([bankRow({ memo: 'ﾁｬｰｼﾞ ｻﾝﾌﾟﾙﾍﾟｲ' }), bankRow({ amount: 800, category: '食費', memo: 'コンビニ' })], bank.id);
+  assert.equal(store.get(out.id)?.category, '振替');
+  assert.equal(store.get(out.id)?.excluded, true);
+  assert.equal(store.get(out.id)?.issue, 'no-destination-statement');
+  assert.deepEqual(store.issues().map((i) => [i.issue, i.accountName]), [['no-destination-statement', 'サンプルペイ']]);
+  let s = store.summary('2026-12');
+  assert.deepEqual([s.expense, s.transferOut], [800, 5000]);
+
+  // 振り込み先の明細を読み込むと対になり、実際の使い道はそちらで数える
+  const [inc] = store.addMany(
+    [bankRow({ type: 'income', category: '振替', date: '2026-12-11', memo: 'チャージ' }), bankRow({ amount: 1200, category: '食費', date: '2026-12-12', memo: 'ラーメン屋' })],
+    pay.id,
+  );
+  assert.equal(store.get(out.id)?.issue, undefined);
+  assert.equal(store.get(out.id)?.pairId, inc.id);
+  assert.equal(store.get(inc.id)?.excluded, true);
+  assert.equal(store.issues().length, 0);
+  s = store.summary('2026-12');
+  assert.deepEqual([s.income, s.excludedIncome, s.expense, s.transferOut, s.balance], [0, 0, 2000, 5000, -2000]);
+
+  // 対の入金を消すと、また確認が必要になる（明細はあるのに入金が無い）
+  store.remove(inc.id);
+  assert.equal(store.get(out.id)?.issue, 'no-matching-deposit');
+  assert.equal(store.get(out.id)?.pairId, undefined);
+});
+
+test('お金: 突き合わせは金額と日付（前1日〜後3日）で行い、1つの入金は1つの振替にだけ対応させる', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const pay = store.addAccount({ name: 'サンプルペイ' });
+  const inc = (date: string, amount = 5000) => bankRow({ type: 'income', category: '振替', date, amount, memo: 'チャージ' });
+  const [late, , wrongAmount, ok] = store.addMany([inc('2026-12-20'), inc('2026-12-11'), inc('2026-12-10', 4999), inc('2026-12-13')], pay.id);
+  const [a, b, c] = store.addMany([bankRow({ memo: 'サンプルペイ' }), bankRow({ memo: 'サンプルペイ 2回目' }), bankRow({ memo: 'サンプルペイ 3回目' })]);
+
+  assert.equal(store.get(a.id)?.pairId !== undefined && store.get(b.id)?.pairId !== undefined, true);
+  assert.notEqual(store.get(a.id)?.pairId, store.get(b.id)?.pairId);
+  assert.equal(store.get(ok.id)?.pairId !== undefined, true);
+  assert.equal(store.get(c.id)?.issue, 'no-matching-deposit'); // 3つ目に対応する入金は無い
+  // 対にならなかった振替の入金は、収入に数えず、確認が必要として出す
+  assert.equal(store.get(late.id)?.issue, 'unknown-source');
+  assert.equal(store.get(wrongAmount.id)?.issue, 'unknown-source');
+  assert.equal(store.summary('2026-12').income, 0);
+});
+
+test('お金: 行き先の分からない振替は、支出に数えたまま確認が必要として出す。口座を登録して更新すると解消する', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const [t, chosen] = store.addMany([bankRow({ category: '振替', memo: 'ﾌﾘｺﾐ ｻﾝﾌﾟﾙﾁﾖｷﾝ' }), bankRow({ category: '貯金', memo: 'サンプル貯金 積立', categoryEdited: true })]);
+  assert.equal(store.get(t.id)?.issue, 'unknown-destination');
+  assert.equal(store.summary('2026-12').expense, 10000);
+
+  const savings = store.addAccount({ name: 'サンプル貯金', keywords: ['サンプル貯金', 'サンプルチョキン'] });
+  assert.equal(store.get(t.id)?.issue, 'unknown-destination'); // 登録しただけでは変わらない
+  assert.deepEqual(store.reapplyRules(true), { changed: 2, keptManual: 1 });
+  assert.deepEqual(store.reapplyRules(), { changed: 2, keptManual: 1 });
+  assert.equal(store.get(t.id)?.issue, 'no-destination-statement');
+  assert.equal(store.get(t.id)?.transferAccountId, savings.id);
+  // 本人が決めたカテゴリは変えないが、数え方（振替）は反映する
+  assert.equal(store.get(chosen.id)?.category, '貯金');
+  assert.equal(store.get(chosen.id)?.excluded, true);
+  assert.equal(store.summary('2026-12').expense, 0);
+
+  // 口座を消して更新すると元に戻る（AIが付けていたカテゴリにも戻る）
+  store.removeAccount(savings.id);
+  store.reapplyRules();
+  assert.equal(store.get(t.id)?.category, '振替');
+  assert.equal(store.get(t.id)?.issue, 'unknown-destination');
+  assert.equal(store.summary('2026-12').expense, 10000);
+});
+
+test('お金: その口座自身の明細では、同じ名前が出ても振替にしない。知らない口座や同じ名前の登録は断る', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const pay = store.addAccount({ name: 'サンプルペイ' });
+  const [own] = store.addMany([bankRow({ amount: 300, category: '食費', memo: 'サンプルペイ加盟店 パン屋' })], pay.id);
+  assert.equal(own.transferAccountId, undefined);
+  assert.equal(store.summary('2026-12').expense, 300);
+  assert.throws(() => store.addMany([bankRow({})], 'nope'), MoneyInputError);
+  assert.throws(() => store.addAccount({ name: 'サンプルペイ' }), MoneyInputError);
+  assert.throws(() => store.addAccount({ name: 'ペ' }), MoneyInputError);
+  assert.throws(() => store.addAccount({ name: '' }), MoneyInputError);
+});
+
+test('お金: 以前の形式のデータ（入金だけのルール、口座なし）もそのまま読める', async () => {
+  const path = await tempFile('money.json');
+  await writeFile(path, JSON.stringify({
+    version: 1,
+    monthlyBudget: null,
+    rules: [{ id: 'r1', keywords: ['ヤマダタロウ'], category: '仕送り' }],
+    entries: { e1: { id: 'e1', type: 'income', amount: 50000, category: '仕送り', date: '2026-12-10', memo: 'ﾔﾏﾀﾞ ﾀﾛｳ', source: 'import', excluded: true, ruleId: 'r1', createdAt: '2026-12-10T00:00:00Z' } },
+  }));
+  const store = new MoneyStore(path);
+  await store.load();
+  assert.deepEqual(store.rules[0], { id: 'r1', keywords: ['ヤマダタロウ'], category: '仕送り', applies: 'income', exclude: true });
+  assert.deepEqual(store.accounts, []);
+  assert.deepEqual(store.reapplyRules(), { changed: 0, keptManual: 0 });
+  assert.equal(store.summary('2026-12').excludedIncome, 50000);
+  // ルールを消して更新すると、収入に戻り、カテゴリは「その他」になる
+  store.removeRule('r1');
+  store.reapplyRules();
+  assert.equal(store.get('e1')?.category, 'その他');
+  assert.equal(store.summary('2026-12').income, 50000);
+});
+
+test('お金: 口座なしで取り込み済みの行は、口座を選んで取り込み直すと二重にならず口座だけが付く', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const pay = store.addAccount({ name: 'サンプルペイ' });
+  const rows = [bankRow({ type: 'income', category: '振替', memo: 'チャージ' }), bankRow({ amount: 700, category: '食費', memo: 'パン屋' })];
+  const [old] = store.addMany(rows);
+  store.addMany([bankRow({ memo: 'サンプルペイ チャージ' })]); // 銀行側の出金
+  assert.equal(store.issues().length, 2); // 出金は明細なし、入金は出どころ不明
+
+  const added = store.addMany([...rows, bankRow({ amount: 900, category: '食費', memo: '新しい行' })], pay.id);
+  assert.equal(added.length, 1);
+  assert.equal(store.lastAdopted, 2);
+  assert.equal(store.list('2026-12').length, 4);
+  assert.equal(store.get(old.id)?.accountId, pay.id);
+  assert.equal(store.issues().length, 0);
 });

@@ -188,6 +188,8 @@ export function createAppServer(deps: ServerDeps): Server {
             summary: money.summary(month),
             monthlyBudget: money.monthlyBudget,
             rules: money.rules,
+            accounts: money.accounts,
+            issues: money.issues(),
             categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
           });
         }
@@ -211,9 +213,9 @@ export function createAppServer(deps: ServerDeps): Server {
               note: result.note,
               dropped: result.dropped,
               candidates: result.candidates.map((c) => {
-                // 「収入に数えない」ルールに当てはまるものは、候補の段階でカテゴリを合わせて印を付ける
-                const rule = money.matchRule(c);
-                return { ...c, ...(rule ? { category: rule.category, excluded: true } : {}), duplicate: money.hasSimilar(c) };
+                // いまの設定（名前で決めるルール・自分の口座）を当てはめるとどうなるかを、候補の段階で見せる
+                const p = money.preview(c);
+                return { ...c, category: p.category, ...(p.excluded ? { excluded: true } : {}), ...(p.transfer ? { transfer: true } : {}), duplicate: money.hasSimilar(c) };
               }),
             });
           } catch (err) {
@@ -224,11 +226,11 @@ export function createAppServer(deps: ServerDeps): Server {
           }
         }
         if (path === '/api/money/entries/bulk' && method === 'POST') {
-          const { entries } = await readJson(req);
+          const { entries, accountId } = await readJson(req);
           if (!Array.isArray(entries) || entries.length === 0) throw new HttpError(400, '記録するものが選ばれていません');
-          const added = money.addMany(entries as Record<string, unknown>[]);
+          const added = money.addMany(entries as Record<string, unknown>[], typeof accountId === 'string' && accountId ? accountId : undefined);
           await money.save();
-          return send(res, 201, { count: added.length });
+          return send(res, 201, { count: added.length, adopted: money.lastAdopted });
         }
         if (path === '/api/money/entries' && method === 'POST') {
           const entry = money.add(await readJson(req));
@@ -243,6 +245,17 @@ export function createAppServer(deps: ServerDeps): Server {
         const ruleId = path.match(/^\/api\/money\/rules\/([^/]+)$/);
         if (ruleId && method === 'DELETE') {
           if (!money.removeRule(decodeURIComponent(ruleId[1]))) throw new HttpError(404, 'ルールが見つかりません');
+          await money.save();
+          return send(res, 200, { ok: true });
+        }
+        if (path === '/api/money/accounts' && method === 'POST') {
+          const account = money.addAccount(await readJson(req));
+          await money.save();
+          return send(res, 201, { account });
+        }
+        const accountId = path.match(/^\/api\/money\/accounts\/([^/]+)$/);
+        if (accountId && method === 'DELETE') {
+          if (!money.removeAccount(decodeURIComponent(accountId[1]))) throw new HttpError(404, '口座が見つかりません');
           await money.save();
           return send(res, 200, { ok: true });
         }

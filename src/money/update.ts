@@ -14,7 +14,7 @@ import type { MoneyStore } from './store.ts';
  */
 
 export interface UpdatePlan {
-  /** ルール（収入に数えない振込元）の当てはめ直しで変わる件数 */
+  /** 設定（名前で決めるルール・自分の口座）の当てはめ直しと、振替の突き合わせで変わる件数 */
   changed: number;
   /** 本人が決めたカテゴリなので、そのままにする件数 */
   keptManual: number;
@@ -50,7 +50,7 @@ export function planUpdate(money: MoneyStore, recategorize?: Recategorizer): Upd
 
 /** 更新を実行する。AIでの付け直しは、options.ai が true のときだけ。 */
 export async function runUpdate(money: MoneyStore, options: { ai: boolean; recategorize?: Recategorizer }): Promise<UpdateResult> {
-  // 手順1: ルールの当てはめ直し（アプリの中だけで終わる。無料）
+  // 手順1: 名前で決めるルール・自分の口座の当てはめ直しと、振替の突き合わせ（アプリの中だけで終わる。無料）
   const rules = money.reapplyRules();
   const result: UpdateResult = { ...rules, aiTargets: 0, aiChanged: 0 };
 
@@ -69,6 +69,8 @@ export async function runUpdate(money: MoneyStore, options: { ai: boolean; recat
       });
       result.aiTargets = targets.length;
       result.aiChanged = money.applyCategories(byId);
+      // AIが「振替」に変えたものがあるかもしれないので、振替の突き合わせをやり直す
+      money.relink();
     }
   }
   return result;
