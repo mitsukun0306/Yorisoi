@@ -464,8 +464,8 @@ test('アプリ: 支給日が書かれていない給与明細は、候補とし
   assert.equal(analyzed.payslips[0].payDate, undefined);
   assert.deepEqual(analyzed.payslips[0].depositDates, ['2026-12-24']);
   // 給料日を決めておくと、その決まりから求めた日を入れて返す（本人が確かめる印つき）
-  assert.equal((await send('PUT', '/api/money/payday', { payday: { day: 40, shift: 'before' } })).status, 400);
-  assert.equal((await send('PUT', '/api/money/payday', { payday: { day: 25, shift: 'before' } })).status, 200);
+  assert.equal((await send('PUT', '/api/money/payday', { payday: { day: 40, shift: 'before', month: 'same' } })).status, 400);
+  assert.equal((await send('PUT', '/api/money/payday', { payday: { day: 25, shift: 'before', month: 'same' } })).status, 200);
   const guessed = await (await send('POST', '/api/money/import/analyze', { name: 'slip.pdf', data: 'YQ==' })).json();
   assert.deepEqual([guessed.payslips[0].payDate, guessed.payslips[0].payDateFromRule], ['2026-12-25', true]);
   assert.equal((await send('POST', '/api/money/documents', { payslips: analyzed.payslips })).status, 400);

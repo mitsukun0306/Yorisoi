@@ -431,25 +431,31 @@ test('お金: 以前の決まりで保存された給与明細も、読み込ん
 test('お金: 給料日の決まりから、支給日を求める（土日・祝日・年末年始をよける）', async () => {
   const store = new MoneyStore(await tempFile('money.json'));
   assert.equal(store.guessPayDate({ forMonth: '2026-09' }), undefined); // 決まりが無ければ求めない
-  store.setPayday({ day: 25, shift: 'before' });
+  store.setPayday({ day: 25, shift: 'before', month: 'same' });
   assert.equal(store.guessPayDate({ forMonth: '2026-09' }), '2026-09-25'); // 金曜
   assert.equal(store.guessPayDate({ forMonth: '2026-10' }), '2026-10-23'); // 25日が日曜 → 金曜
-  assert.equal(store.guessPayDate({ issueDate: '2026-07-10', forMonth: '2026-06' }), '2026-07-24'); // 発行日の月を優先。25日が土曜
+  assert.equal(store.guessPayDate({ issueDate: '2026-07-10' }), '2026-07-24'); // 「○月分」が無ければ発行日の月。25日が土曜
   assert.equal(store.guessPayDate({}), undefined);
-  store.setPayday({ day: 25, shift: 'after' });
+  store.setPayday({ day: 25, shift: 'after', month: 'same' });
   assert.equal(store.guessPayDate({ forMonth: '2026-10' }), '2026-10-26');
-  store.setPayday({ day: 23, shift: 'before' });
+  store.setPayday({ day: 23, shift: 'before', month: 'same' });
   assert.equal(store.guessPayDate({ forMonth: '2026-11' }), '2026-11-20'); // 23日は祝日（月曜）→ 前の金曜
   assert.equal(store.guessPayDate({ forMonth: '2026-09' }), '2026-09-18'); // 21〜23日が連休 → 18日（金）
-  store.setPayday({ day: 31, shift: 'before' });
+  store.setPayday({ day: 31, shift: 'before', month: 'same' });
   assert.equal(store.guessPayDate({ forMonth: '2026-12' }), '2026-12-30'); // 12/31 は銀行が休み
   assert.equal(store.guessPayDate({ forMonth: '2027-02' }), '2027-02-26'); // 月末（28日は日曜）
-  store.setPayday({ day: 3, shift: 'after' });
+  store.setPayday({ day: 3, shift: 'after', month: 'same' });
   assert.equal(store.guessPayDate({ forMonth: '2027-01' }), '2027-01-04'); // 1/3 は銀行が休み
-  store.setPayday({ day: 25, shift: 'none' });
+  store.setPayday({ day: 25, shift: 'none', month: 'same' });
   assert.equal(store.guessPayDate({ forMonth: '2026-10' }), '2026-10-25');
-  assert.throws(() => store.setPayday({ day: 0, shift: 'before' }), MoneyInputError);
-  assert.throws(() => store.setPayday({ day: 25, shift: 'x' }), MoneyInputError);
+  assert.throws(() => store.setPayday({ day: 0, shift: 'before', month: 'same' }), MoneyInputError);
+  assert.throws(() => store.setPayday({ day: 25, shift: 'x', month: 'same' }), MoneyInputError);
+  assert.throws(() => store.setPayday({ day: 25, shift: 'before' }), MoneyInputError);
+  // 翌月払い: 1月分は2月25日、12月分は翌年1月25日
+  store.setPayday({ day: 25, shift: 'before', month: 'next' });
+  assert.equal(store.guessPayDate({ forMonth: '2027-01', issueDate: '2027-01-25' }), '2027-02-25');
+  assert.equal(store.guessPayDate({ forMonth: '2026-12' }), '2027-01-25');
+  assert.equal(store.guessPayDate({ issueDate: '2026-09-25' }), '2026-09-25'); // 「○月分」が分からなければ発行日の月
   store.setPayday(null);
   assert.equal(store.payday, null);
 });

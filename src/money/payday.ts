@@ -8,14 +8,24 @@ export interface PaydayRule {
   day: number;
   /** 土日・祝日・銀行の休業日に当たったとき: 前の営業日 / 次の営業日 / ずらさない */
   shift: 'before' | 'after' | 'none';
+  /** 「○月分」の給与が振り込まれるのは、その月（same）か、次の月（next）か */
+  month: 'same' | 'next';
+}
+
+/** 「○月分」（YYYY-MM）の給与の支給日。 */
+export function paydayForWorkMonth(forMonth: string, rule: PaydayRule): string {
+  const [y, m] = forMonth.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + (rule.month === 'next' ? 1 : 0), 1));
+  return paydayOf(d.toISOString().slice(0, 7), rule);
 }
 
 export function parsePaydayRule(input: unknown): PaydayRule | null {
   if (input === null || input === undefined) return null;
-  const { day, shift } = input as Record<string, unknown>;
+  const { day, shift, month } = input as Record<string, unknown>;
   if (typeof day !== 'number' || !Number.isInteger(day) || day < 1 || day > 31) throw new Error('給料日は1〜31の数字で入力してください');
   if (shift !== 'before' && shift !== 'after' && shift !== 'none') throw new Error('休みの日のずらし方を選んでください');
-  return { day, shift };
+  if (month !== 'same' && month !== 'next') throw new Error('当月払いか翌月払いかを選んでください');
+  return { day, shift, month };
 }
 
 const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d));

@@ -190,6 +190,12 @@
           <label>毎月の何日か
             <input id="payday-day" type="number" inputmode="numeric" min="1" max="31" placeholder="例: 25" required>
           </label>
+          <label>「○月分」の給与が振り込まれる月
+            <select id="payday-month">
+              <option value="next">次の月（例: 1月分は2月に振り込み）</option>
+              <option value="same">その月（例: 1月分は1月に振り込み）</option>
+            </select>
+          </label>
           <label>土日・祝日など、銀行が休みの日に当たったとき
             <select id="payday-shift">
               <option value="before">前の営業日にする</option>

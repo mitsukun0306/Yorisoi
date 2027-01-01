@@ -251,7 +251,14 @@ export function initMoney({ api, toast }) {
       input.onchange = () => { p.payDate = input.value || undefined; delete p.payDateFromRule; renderImport(); };
       label.append(input);
       li.append(label);
-      if (p.payDateFromRule) li.append(docNote('明細に支給日が書かれていなかったので、給料日の設定から求めた日を入れています。違っていたら直してください。', true));
+      if (p.payDateFromRule) {
+        const hints = ['明細に支給日が書かれていなかったので、給料日の設定から求めた日を入れています。違っていたら直してください。'];
+        // 発行日と月が食い違うときは、当月払い・翌月払いの設定が違うかもしれないので知らせる
+        if (p.issueDate && p.issueDate.slice(0, 7) !== p.payDate.slice(0, 7)) hints.push(`明細の発行日は ${slash(p.issueDate)} で、求めた支給日と月が違います。「給料日」の設定（その月か次の月か）が合っているか、実際の入金日で確かめてください。`);
+        else if (p.issueDate) hints.push(`明細の発行日は ${slash(p.issueDate)} です。`);
+        if (p.depositDates?.length) hints.push(`銀行の明細には、手取りと同じ金額の入金が ${p.depositDates.map(slash).join('、')} にあります。`);
+        li.append(docNote(hints.join(''), true));
+      }
       if (!p.payDate) {
         const hints = ['この明細には支給日が書かれていませんでした。通帳などで確かめて入れてください。'];
         if (p.issueDate) hints.push(`発行日は ${slash(p.issueDate)} です（支給日と同じとは限りません）。`);
@@ -305,9 +312,9 @@ export function initMoney({ api, toast }) {
     $('payslips-list').replaceChildren(...slips.map((p) => { const li = payslipNode(p, true); li.append(docDelete('payslips', p.id)); return li; }));
     const pd = state.data.payday;
     $('payday-now').textContent = pd
-      ? `いまの設定: 毎月 ${pd.day === 31 ? '末日' : `${pd.day}日`}（休みの日は${{ before: '前の営業日', after: '次の営業日', none: 'ずらさない' }[pd.shift]}）`
+      ? `いまの設定: 「○月分」は${pd.month === 'next' ? '次の月' : 'その月'}の ${pd.day === 31 ? '末日' : `${pd.day}日`}（休みの日は${{ before: '前の営業日', after: '次の営業日', none: 'ずらさない' }[pd.shift]}）`
       : '給料日は決めていません。';
-    if (pd && document.activeElement !== $('payday-day')) { $('payday-day').value = String(pd.day); $('payday-shift').value = pd.shift; }
+    if (pd && document.activeElement !== $('payday-day')) { $('payday-day').value = String(pd.day); $('payday-shift').value = pd.shift; $('payday-month').value = pd.month; }
     const holds = state.data.withholdings ?? [];
     $('withholdings-card').hidden = holds.length === 0;
     $('withholdings-count').textContent = `（${holds.length}件）`;
@@ -596,7 +603,7 @@ export function initMoney({ api, toast }) {
     ev.preventDefault();
     const day = Number($('payday-day').value);
     if (!Number.isInteger(day) || day < 1 || day > 31) return toast('給料日は1〜31の数字で入力してください', true);
-    savePayday({ day, shift: $('payday-shift').value });
+    savePayday({ day, shift: $('payday-shift').value, month: $('payday-month').value });
   };
   $('payday-clear').onclick = () => savePayday(null);
   $('budget-form').onsubmit = (ev) => {

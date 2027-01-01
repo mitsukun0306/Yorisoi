@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
-import { parsePaydayRule, paydayOf, type PaydayRule } from './payday.ts';
+import { parsePaydayRule, paydayForWorkMonth, paydayOf, type PaydayRule } from './payday.ts';
 import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
 
 export { isUserCategory, normalizeName };
@@ -218,7 +218,7 @@ export class MoneyStore {
         accounts: raw.accounts ?? [],
         payslips: raw.payslips ?? [],
         withholdings: raw.withholdings ?? [],
-        payday: raw.payday ?? null,
+        payday: raw.payday ? { ...raw.payday, month: raw.payday.month ?? 'same' } : null,
       };
       // 突き合わせの決まりが変わっても、読み込んだ時点で今の決まりにそろえる
       this.relink();
@@ -310,11 +310,13 @@ export class MoneyStore {
 
   /**
    * 支給日が書かれていない給与明細の支給日を、給料日の決まりから求める（決まりが無い・手がかりが無いときは undefined）。
-   * どの月の給料日かは、発行日の月（無ければ「○月分」の月）で決める。
+   * 「○月分」が分かれば、設定（当月払いか翌月払いか）に従う。分からなければ、発行日の月の給料日にする。
    */
   guessPayDate(c: { issueDate?: string; forMonth?: string }): string | undefined {
-    const month = c.issueDate?.slice(0, 7) ?? c.forMonth;
-    return this.data.payday && month ? paydayOf(month, this.data.payday) : undefined;
+    const rule = this.data.payday;
+    if (!rule) return undefined;
+    if (c.forMonth) return paydayForWorkMonth(c.forMonth, rule);
+    return c.issueDate ? paydayOf(c.issueDate.slice(0, 7), rule) : undefined;
   }
 
   /** 指定した月（支給日の月）の給与明細。 */
