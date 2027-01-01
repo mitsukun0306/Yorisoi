@@ -71,6 +71,9 @@ export function initMoney({ api, toast }) {
     const bal = $('sum-balance');
     bal.textContent = `${summary.balance < 0 ? '−' : ''}${yen(summary.balance)}`;
     bal.className = summary.balance < 0 ? 'minus' : '';
+    const ex = $('sum-excluded');
+    ex.hidden = !summary.excludedIncome;
+    ex.textContent = `このほかに、収入に数えない入金（仕送りなど）が ${yen(summary.excludedIncome)} あります。`;
 
     const bar = $('budget-bar');
     $('budget-edit').textContent = monthlyBudget === null ? '予算を決める' : '変える';
@@ -145,7 +148,13 @@ export function initMoney({ api, toast }) {
       li.querySelector('.entry-memo').textContent = e.memo ?? '';
       const amount = li.querySelector('.entry-amount');
       amount.textContent = `${e.type === 'income' ? '＋' : '−'}${yen(e.amount)}`;
-      if (e.type === 'income') amount.classList.add('plus');
+      if (e.type === 'income') amount.classList.add(e.excluded ? 'excluded' : 'plus');
+      if (e.excluded) {
+        const tag = document.createElement('span');
+        tag.className = 'entry-source';
+        tag.textContent = '収入に数えない';
+        li.querySelector('.entry-category').append(tag);
+      }
       li.querySelector('.edit').onclick = () => startEdit(e);
       const del = li.querySelector('.delete');
       // 削除は元に戻せないので、2回押して初めて実行する
@@ -178,7 +187,109 @@ export function initMoney({ api, toast }) {
     renderSummary();
     renderBreakdown();
     renderEntries();
+    renderRules();
   }
+
+  // ---- 収入に数えない振込元のルールと、今の記録への反映 ----
+  const reapply = { armed: false, busy: false, timer: null };
+  function renderRules() {
+    const rules = state.data.rules ?? [];
+    $('rules-count').textContent = rules.length ? `（${rules.length}件）` : '';
+    $('rules-list').replaceChildren(...rules.map((r) => {
+      const li = document.createElement('li');
+      const text = document.createElement('span');
+      text.className = 'rule-text';
+      text.textContent = r.keywords.join('、');
+      const cat = document.createElement('span');
+      cat.className = 'rule-category';
+      cat.textContent = `カテゴリ: ${r.category}`;
+      text.append(cat);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ghost small';
+      del.textContent = '削除';
+      del.onclick = async () => {
+        try {
+          await api(`/api/money/rules/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+          await load();
+          toast('ルールを削除しました。下の「今の記録を更新する」で記録にも反映できます');
+        } catch (err) {
+          toast(err.message, true);
+        }
+      };
+      li.append(text, del);
+      return li;
+    }));
+    renderUpdate();
+  }
+  function renderUpdate() {
+    const btn = $('reapply-btn');
+    btn.classList.toggle('danger', reapply.armed);
+    btn.disabled = reapply.busy;
+    if (reapply.busy) btn.textContent = '更新しています…';
+    else if (!reapply.armed) btn.textContent = '今の記録を更新する';
+    $('update-plan').hidden = !reapply.armed;
+    $('update-ai').disabled = reapply.armed || reapply.busy;
+  }
+  $('rule-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const keywords = $('rule-keywords').value.split(/[、,，\n]/).map((k) => k.trim()).filter(Boolean);
+    try {
+      await api('/api/money/rules', { method: 'POST', body: JSON.stringify({ keywords, category: $('rule-category').value }) });
+      $('rule-keywords').value = '';
+      await load();
+      toast('登録しました。今ある記録には、下の「今の記録を更新する」で反映できます');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  // 1回目は何が起きるかを調べて見せ、2回目で実行する
+  const disarm = () => { reapply.armed = false; renderUpdate(); };
+  $('update-ai').onchange = disarm;
+  $('reapply-btn').onclick = async () => {
+    const btn = $('reapply-btn');
+    const ai = $('update-ai').checked && !$('update-ai-wrap').hidden;
+    clearTimeout(reapply.timer);
+    // 1回目（調べるだけ）で終わったときは、表示を「もう一度押すと実行」のまま残す
+    let executing = false;
+    try {
+      if (!reapply.armed) {
+        const plan = await api('/api/money/reapply', { method: 'POST', body: JSON.stringify({ dryRun: true }) });
+        const aiCount = ai ? plan.ai.targets : 0;
+        if (plan.changed === 0 && aiCount === 0) {
+          return toast(ai ? 'AIで付け直せる記録がなく、ルールで変わるものもありません' : '今の記録は、すでに設定どおりです（変わるものはありません）');
+        }
+        const lines = [`ルールの反映で ${plan.changed} 件が変わります。`];
+        if (plan.keptManual) lines.push(`自分で決めたカテゴリの ${plan.keptManual} 件は、カテゴリを変えません。`);
+        if (aiCount) lines.push(`AIには ${aiCount} 件のメモと金額を送ります。料金の目安は約 ${plan.ai.estimateYen} 円です（概算）。数分かかることがあります。`);
+        $('update-plan').textContent = lines.join(' ');
+        reapply.armed = true;
+        renderUpdate();
+        btn.textContent = 'もう一度押すと実行';
+        reapply.timer = setTimeout(disarm, 15000);
+        return;
+      }
+      executing = true;
+      reapply.armed = false;
+      reapply.busy = true;
+      renderUpdate();
+      const r = await api('/api/money/reapply', { method: 'POST', body: JSON.stringify({ ai }) });
+      await load();
+      const parts = [`ルールで ${r.changed} 件を更新しました`];
+      if (r.aiTargets) parts.push(`AIが ${r.aiTargets} 件を見直し、${r.aiChanged} 件のカテゴリを変えました`);
+      toast(parts.join('。'));
+    } catch (err) {
+      toast(err.message, true);
+      load().catch(() => {});
+      executing = true;
+    } finally {
+      if (executing) {
+        reapply.armed = false;
+        reapply.busy = false;
+        renderUpdate();
+      }
+    }
+  };
 
   async function load() {
     state.data = await api(`/api/money?month=${state.month}`);
@@ -295,6 +406,7 @@ export function initMoney({ api, toast }) {
       const date = li.querySelector('.candidate-date');
       const [y, m, d] = c.date.split('-').map(Number);
       date.textContent = `${y}/${m}/${d}`;
+      if (c.excluded) date.append('　収入に数えない');
       if (c.duplicate) {
         const dup = document.createElement('span');
         dup.className = 'dup';
@@ -308,7 +420,7 @@ export function initMoney({ api, toast }) {
       const names = [...new Set([...(state.data?.categories[c.type] ?? []), c.category])];
       select.replaceChildren(...names.map((n) => new Option(n, n)));
       select.value = c.category;
-      select.onchange = () => { c.category = select.value; };
+      select.onchange = () => { c.category = select.value; c.categoryEdited = true; };
       return li;
     }));
   }
@@ -346,7 +458,7 @@ export function initMoney({ api, toast }) {
     renderImport();
     $('import-busy').hidden = true;
     try {
-      const entries = picked.map(({ type, amount, category, date, memo }) => ({ type, amount, category, date, memo }));
+      const entries = picked.map(({ type, amount, category, date, memo, categoryEdited }) => ({ type, amount, category, date, memo, categoryEdited: categoryEdited === true }));
       const { count } = await api('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ entries }) });
       imp.candidates = [];
       // 取り込んだ中で一番新しい月を表示する
@@ -365,10 +477,12 @@ export function initMoney({ api, toast }) {
     /** タブを開いたとき：最新を読み込む。入力途中の内容は消さない */
     async show(canImport) {
       state.canImport = Boolean(canImport);
-      renderImport();
+      $('update-ai-wrap').hidden = !state.canImport;
       const first = state.data === null;
       await load();
       if (first) resetForm();
+      // カテゴリの一覧を読み込んでから、明細を選べるようにする
+      renderImport();
     },
   };
 }
