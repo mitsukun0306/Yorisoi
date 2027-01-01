@@ -24,6 +24,13 @@ export interface ServerDeps {
   recategorize?: Recategorizer;
   /** 設定されていれば、すべてのAPIでこの合言葉を求める */
   accessToken?: string;
+  /**
+   * 「月の余り」の金額だけを外（ITOUCentral）に渡す入口（GET /api/funds）専用の合言葉。
+   * 無ければ、その入口は閉じたまま。この合言葉では、ほかのAPI（受信箱・お金の記録）は開けない。
+   */
+  fundsToken?: string;
+  /** 今日の日付（YYYY-MM-DD）。テスト用。無ければ日本時間の今日 */
+  today?: () => string;
   /** 有効になっているサービスの名前（画面の表示用） */
   platforms: string[];
   publicDir: string;
@@ -72,14 +79,21 @@ async function readJson(req: IncomingMessage, limit = 1_000_000): Promise<Record
   }
 }
 
+const sameToken = (given: string, token: string): boolean => {
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+/** 日本時間の今日（YYYY-MM-DD）。サーバーの時刻（UTC）のままだと、朝9時まで前の日になる */
+const todayInJapan = (): string => new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
+
 function authorized(req: IncomingMessage, url: URL, token?: string): boolean {
   if (!token) return true;
   // URLに合言葉を載せるのは、ヘッダーを付けられない新着の受信（EventSource）だけに限る（URLはログに残りやすいため）
   const fromQuery = url.pathname === '/api/events' ? url.searchParams.get('token') : null;
   const given = req.headers.authorization?.replace(/^Bearer /, '') ?? fromQuery ?? '';
-  const a = Buffer.from(given);
-  const b = Buffer.from(token);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return sameToken(given, token);
 }
 
 /** Yorisoiアプリ（画面とAPI）のHTTPサーバーを作る。 */
@@ -369,6 +383,15 @@ export function createAppServer(deps: ServerDeps): Server {
       // クラウドの死活確認用。中身は何も返さないので合言葉は求めない
       if (url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (!url.pathname.startsWith('/api/')) return await serveStatic(res, url);
+      if (url.pathname === '/api/funds') {
+        // 外（ITOUCentral）に渡すのは、余りの金額と期間だけ。収入・支出の内訳や明細は返さない。
+        // 専用の合言葉だけを受け付ける（アプリの合言葉とは別。設定が無ければ入口ごと閉じる）
+        if (!deps.fundsToken || !deps.money) throw new HttpError(404, '見つかりません');
+        if (req.method !== 'GET') throw new HttpError(405, 'GET だけ使えます');
+        const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+        if (!sameToken(given, deps.fundsToken)) return send(res, 401, { error: '合言葉が違います' });
+        return send(res, 200, deps.money.surplus((deps.today ?? todayInJapan)()));
+      }
       if (!authorized(req, url, deps.accessToken)) {
         return send(res, 401, { error: '合言葉が違います', needsToken: true });
       }

@@ -68,6 +68,12 @@ async function main(argv: string[]): Promise<number> {
         // 合言葉が受信箱と返信を守る唯一の鍵なので、総当たりで破られない長さを求める
         throw new Error(`YORISOI_ACCESS_TOKEN（合言葉）は${MIN_TOKEN_LENGTH}文字以上にしてください（推測されにくい、ランダムな文字列がおすすめです）`);
       }
+      // 「月の余り」を外に渡す入口の合言葉。アプリの合言葉を外のサービスに置かずに済むよう、別のものにする
+      const fundsToken = env.YORISOI_FUNDS_TOKEN || undefined;
+      if (fundsToken !== undefined) {
+        if (fundsToken.length < MIN_TOKEN_LENGTH) throw new Error(`YORISOI_FUNDS_TOKEN は${MIN_TOKEN_LENGTH}文字以上にしてください（推測されにくい、ランダムな文字列がおすすめです）`);
+        if (fundsToken === env.YORISOI_ACCESS_TOKEN) throw new Error('YORISOI_FUNDS_TOKEN は、YORISOI_ACCESS_TOKEN（アプリの合言葉）とは別の文字列にしてください');
+      }
       // 収入・支出の記録も、受信箱のデータと同じフォルダに保存する（クラウドでは消えないディスクの中）
       const money = new MoneyStore(env.YORISOI_MONEY_FILE || join(dirname(env.YORISOI_DATA_FILE || 'data/mentions.json'), 'money.json'));
       await money.load();
@@ -89,6 +95,7 @@ async function main(argv: string[]): Promise<number> {
             ? demoRecategorizer()
             : undefined,
         accessToken: env.YORISOI_ACCESS_TOKEN || undefined,
+        fundsToken,
         platforms: adapters.map((a) => a.platform),
         publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
       });
