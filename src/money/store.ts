@@ -3,7 +3,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
+import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
+
 export { isUserCategory, normalizeName };
+export type { Payslip, Withholding };
 export type { Account, Rule, TransferIssue };
 
 export type EntryType = 'income' | 'expense';
@@ -34,6 +37,8 @@ export interface MoneyEntry {
   pairId?: string;
   /** 振替の突き合わせで見つかった問題 */
   issue?: TransferIssue;
+  /** 突き合わせで対になった給与明細 */
+  payslipId?: string;
   /** カテゴリを決めたのが本人（user）かAI（ai）かルール（rule）か。本人が決めたものは、更新で上書きしない */
   categoryBy?: 'user' | 'ai' | 'rule';
   /** ルールがカテゴリを付ける前のカテゴリ。ルールが外れたら、ここへ戻す */
@@ -68,6 +73,10 @@ interface MoneyData {
   rules: Rule[];
   /** 自分の口座 */
   accounts: Account[];
+  /** 給与明細（収入には数えず、銀行の入金と突き合わせる） */
+  payslips: Payslip[];
+  /** 源泉徴収票（年ごとの記録） */
+  withholdings: Withholding[];
 }
 
 /** 確認が必要な取引（振替の行き先が分からない、振り込み先の明細が無い、など）。 */
@@ -77,7 +86,9 @@ export interface MoneyIssue {
   type: EntryType;
   amount: number;
   memo?: string;
-  issue: TransferIssue;
+  issue: TransferIssue | PayslipIssue;
+  /** 給与明細についての確認なら true（id は給与明細の id） */
+  payslip?: true;
   /** 振り込み先（または出どころ）の口座の名前。分からなければ無い */
   accountName?: string;
 }
@@ -85,6 +96,8 @@ export interface MoneyIssue {
 const MAX_RULES = 50;
 
 const MAX_ACCOUNTS = 30;
+const MAX_PAYSLIPS = 600;
+const MAX_WITHHOLDINGS = 100;
 
 function parseKeywords(raw: unknown, what: string): string[] {
   const list = Array.isArray(raw) ? raw : [];
@@ -178,7 +191,7 @@ export function parseEntryInput(input: Record<string, unknown>): Omit<MoneyEntry
  * 受信箱とは別のファイルにして、受信箱側の整理（古いものの削除）の影響を受けないようにする。
  */
 export class MoneyStore {
-  private data: MoneyData = { version: 1, entries: {}, monthlyBudget: null, rules: [], accounts: [] };
+  private data: MoneyData = { version: 1, entries: {}, monthlyBudget: null, rules: [], accounts: [], payslips: [], withholdings: [] };
   private readonly path: string;
   private saving: Promise<void> = Promise.resolve();
   /** 直前の addMany で、新しく記録せず口座だけを付けた件数 */
@@ -198,6 +211,8 @@ export class MoneyStore {
         // 以前のルールは「入金を収入に数えない」だけだったので、その意味で読み込む
         rules: (raw.rules ?? []).map((r) => ({ ...r, applies: r.applies ?? 'income', exclude: r.exclude ?? true })),
         accounts: raw.accounts ?? [],
+        payslips: raw.payslips ?? [],
+        withholdings: raw.withholdings ?? [],
       };
     } catch (err) {
       // ファイルが壊れているときは、空で上書きしてしまわないよう起動を止める
@@ -225,7 +240,67 @@ export class MoneyStore {
 
   /** 振替の突き合わせを全体でやり直す（記録が増えた・減った・変わったあとに呼ぶ）。 */
   relink(): void {
-    linkTransfers(Object.values(this.data.entries), this.data.accounts);
+    const entries = Object.values(this.data.entries);
+    linkTransfers(entries, this.data.accounts);
+    linkPayslips(this.data.payslips, entries);
+  }
+
+  /**
+   * 給与明細と源泉徴収票を記録する。1件でもおかしければ、何も記録しない。
+   * すでに同じもの（給与明細: 支給日・総支給額・手取り、源泉徴収票: 年・支払金額・支払者）があれば、二重にせず飛ばす。
+   */
+  addDocuments(input: { payslips?: unknown; withholdings?: unknown }, now = new Date()): { payslips: number; withholdings: number; skipped: number } {
+    const list = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
+    let slips, holds;
+    try {
+      slips = list(input.payslips).map((p) => parsePayslipInput(p ?? {}));
+      holds = list(input.withholdings).map((w) => parseWithholdingInput(w ?? {}));
+    } catch (err) {
+      if (err instanceof PayrollInputError) throw new MoneyInputError(err.message);
+      throw err;
+    }
+    if (slips.length + holds.length === 0) throw new MoneyInputError('記録するものが選ばれていません');
+    if (this.data.payslips.length + slips.length > MAX_PAYSLIPS || this.data.withholdings.length + holds.length > MAX_WITHHOLDINGS) throw new MoneyInputError('給与明細・源泉徴収票の件数が多すぎます');
+    const result = { payslips: 0, withholdings: 0, skipped: 0 };
+    for (const p of slips) {
+      if (this.data.payslips.some((o) => o.payDate === p.payDate && o.gross === p.gross && o.net === p.net)) result.skipped++;
+      else {
+        this.data.payslips.push({ id: randomUUID(), ...p, createdAt: now.toISOString() });
+        result.payslips++;
+      }
+    }
+    for (const w of holds) {
+      if (this.data.withholdings.some((o) => o.year === w.year && o.payment === w.payment && (o.payer ?? '') === (w.payer ?? ''))) result.skipped++;
+      else {
+        this.data.withholdings.push({ id: randomUUID(), ...w, createdAt: now.toISOString() });
+        result.withholdings++;
+      }
+    }
+    this.relink();
+    return result;
+  }
+
+  /** 指定した月（支給日の月）の給与明細。 */
+  payslips(month: string): Payslip[] {
+    return this.data.payslips.filter((p) => p.payDate.startsWith(`${month}-`)).sort((a, b) => a.payDate.localeCompare(b.payDate));
+  }
+
+  /** 源泉徴収票（新しい年が先）。 */
+  get withholdings(): Withholding[] {
+    return [...this.data.withholdings].sort((a, b) => b.year - a.year || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  removePayslip(id: string): boolean {
+    const before = this.data.payslips.length;
+    this.data.payslips = this.data.payslips.filter((p) => p.id !== id);
+    this.relink();
+    return this.data.payslips.length < before;
+  }
+
+  removeWithholding(id: string): boolean {
+    const before = this.data.withholdings.length;
+    this.data.withholdings = this.data.withholdings.filter((w) => w.id !== id);
+    return this.data.withholdings.length < before;
   }
 
   add(input: Record<string, unknown>, now = new Date()): MoneyEntry {
@@ -375,10 +450,14 @@ export class MoneyStore {
   /** 確認が必要な取引（全期間。新しい日付が先）。 */
   issues(): MoneyIssue[] {
     const name = (id?: string) => this.data.accounts.find((a) => a.id === id)?.name;
-    return Object.values(this.data.entries)
+    const fromEntries = Object.values(this.data.entries)
       .filter((e) => e.issue !== undefined)
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
-      .map((e) => ({ id: e.id, date: e.date, type: e.type, amount: e.amount, ...(e.memo ? { memo: e.memo } : {}), issue: e.issue!, ...(name(e.transferAccountId) ? { accountName: name(e.transferAccountId) } : {}) }));
+      .map((e): MoneyIssue => ({ id: e.id, date: e.date, type: e.type, amount: e.amount, ...(e.memo ? { memo: e.memo } : {}), issue: e.issue!, ...(name(e.transferAccountId) ? { accountName: name(e.transferAccountId) } : {}) }));
+    const fromPayslips = this.data.payslips
+      .filter((p) => p.issue !== undefined)
+      .map((p): MoneyIssue => ({ id: p.id, date: p.payDate, type: 'income', amount: p.net, memo: p.kind === 'bonus' ? '賞与明細の手取り' : '給与明細の手取り', issue: p.issue!, payslip: true }));
+    return [...fromEntries, ...fromPayslips].sort((a, b) => b.date.localeCompare(a.date));
   }
 
   /**
@@ -391,8 +470,12 @@ export class MoneyStore {
     let keptManual = 0;
     for (const e of next) if (deriveOne(e, this.data.rules, this.data.accounts)) keptManual++;
     linkTransfers(next, this.data.accounts);
-    const watched = ['category', 'excluded', 'ruleId', 'transferAccountId', 'transferIn', 'pairId', 'issue'] as const;
-    let changed = 0;
+    const slips = structuredClone(this.data.payslips);
+    linkPayslips(slips, next);
+    const watched = ['category', 'excluded', 'ruleId', 'transferAccountId', 'transferIn', 'pairId', 'issue', 'payslipId'] as const;
+    // 突き合わせられなくなった・られるようになった給与明細も、変わった件数に数える（対になった入金の側は下で数える）
+    let changed = slips.filter((p, i) => p.issue !== this.data.payslips[i].issue && p.issue !== undefined).length;
+    if (!dryRun) this.data.payslips = slips;
     for (const e of next) {
       const old = this.data.entries[e.id];
       if (watched.some((k) => old[k] !== e[k])) changed++;

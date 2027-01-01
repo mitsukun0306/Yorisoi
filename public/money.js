@@ -155,6 +155,12 @@ export function initMoney({ api, toast }) {
       amount.textContent = `${e.type === 'income' ? '＋' : '−'}${yen(e.amount)}`;
       if (e.excluded) amount.classList.add('excluded');
       else if (e.type === 'income') amount.classList.add('plus');
+      if (e.payslipId) {
+        const tag = document.createElement('span');
+        tag.className = 'entry-source';
+        tag.textContent = '給与明細あり';
+        li.querySelector('.entry-category').append(tag);
+      }
       if (e.excluded || e.issue) {
         const tag = document.createElement('span');
         tag.className = 'entry-source';
@@ -194,6 +200,87 @@ export function initMoney({ api, toast }) {
     renderBreakdown();
     renderEntries();
     renderRules();
+    renderDocs();
+  }
+
+  // ---- 給与明細と源泉徴収票 ----
+  const docs = { deleteArmed: null };
+  /** 「名前: 金額」の並びを作る */
+  function docRows(rows) {
+    const dl = document.createElement('dl');
+    dl.className = 'doc-rows';
+    for (const [name, amount, strong] of rows) {
+      const dt = document.createElement('dt');
+      dt.textContent = name;
+      const dd = document.createElement('dd');
+      dd.textContent = yen(amount);
+      if (strong) { dt.className = 'strong'; dd.className = 'strong'; }
+      dl.append(dt, dd);
+    }
+    return dl;
+  }
+  function docNote(text, bad) {
+    const p = document.createElement('p');
+    p.className = bad ? 'doc-note bad' : 'doc-note';
+    p.textContent = text;
+    return p;
+  }
+  /** 給与明細1枚分の表示。saved なら、突き合わせの結果も出す */
+  function payslipNode(p, saved) {
+    const li = document.createElement('li');
+    const title = document.createElement('p');
+    title.className = 'doc-title';
+    const [y, m, d] = p.payDate.split('-').map(Number);
+    title.textContent = `${p.kind === 'bonus' ? '賞与明細' : '給与明細'}　${y}/${m}/${d} 支給${p.payer ? `　${p.payer}` : ''}`;
+    const total = p.deductions.reduce((a, x) => a + x.amount, 0);
+    li.append(title, docRows([['総支給額', p.gross, true], ...p.deductions.map((x) => [x.name, x.amount]), ['控除の合計', total], ['手取り（差引支給額）', p.net, true]]));
+    if (p.deductions.length === 0 || p.gross - total !== p.net) li.append(docNote('総支給額から控除を引いた額が、手取りと合いません。読み取りに誤りがあるかもしれないので、元の明細と見比べてください。', true));
+    if (saved) li.append(p.entryId ? docNote('銀行の明細の入金と一致しました（収入はその入金で数えています）。') : docNote('手取りと同じ金額の入金が、銀行の明細に見つかりません。', true));
+    return li;
+  }
+  function withholdingNode(w) {
+    const li = document.createElement('li');
+    const title = document.createElement('p');
+    title.className = 'doc-title';
+    title.textContent = `源泉徴収票　${w.year}年分${w.payer ? `　${w.payer}` : ''}`;
+    const rows = [['支払金額', w.payment, true]];
+    if (w.afterDeduction !== undefined) rows.push(['給与所得控除後の金額', w.afterDeduction]);
+    if (w.socialInsurance !== undefined) rows.push(['社会保険料等の金額', w.socialInsurance]);
+    rows.push(['源泉徴収税額', w.withholdingTax, true]);
+    li.append(title, docRows(rows));
+    return li;
+  }
+  /** 削除ボタン（2回押して実行） */
+  function docDelete(kind, id) {
+    const wrap = document.createElement('div');
+    wrap.className = 'reply-actions';
+    const del = document.createElement('button');
+    del.type = 'button';
+    const armed = docs.deleteArmed === id;
+    del.className = armed ? 'ghost small danger' : 'ghost small';
+    del.textContent = armed ? 'もう一度押すと削除' : '削除';
+    del.onclick = async () => {
+      if (docs.deleteArmed !== id) { docs.deleteArmed = id; return renderDocs(); }
+      docs.deleteArmed = null;
+      try {
+        await api(`/api/money/${kind}/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await load();
+        toast('削除しました');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+    wrap.append(del);
+    return wrap;
+  }
+  function renderDocs() {
+    const slips = state.data.payslips ?? [];
+    $('payslips-card').hidden = slips.length === 0;
+    $('payslips-list').replaceChildren(...slips.map((p) => { const li = payslipNode(p, true); li.append(docDelete('payslips', p.id)); return li; }));
+    const holds = state.data.withholdings ?? [];
+    $('withholdings-card').hidden = holds.length === 0;
+    $('withholdings-count').textContent = `（${holds.length}件）`;
+    $('withholdings-list').replaceChildren(...holds.map((w) => { const li = withholdingNode(w); li.append(docDelete('withholdings', w.id)); return li; }));
   }
 
   // ---- 収入に数えない振込元のルールと、今の記録への反映 ----
@@ -236,6 +323,7 @@ export function initMoney({ api, toast }) {
     'unknown-destination': () => '振替ですが、振り込み先が分かりません。「自分の口座」に振り込み先を登録するか、カテゴリを直してください。いまは支出に数えています。',
     'no-destination-statement': (n) => `振り込み先「${n}」の、この時期の明細がまだ読み込まれていません。${n}の明細を、口座に「${n}」を選んで読み込んでください。`,
     'no-matching-deposit': (n) => `振り込み先「${n}」の明細に、対応する入金（同じ金額・近い日付）が見つかりません。`,
+    'no-salary-deposit': () => '給与明細の手取りと同じ金額の入金（支給日の前後3日）が、銀行の明細に見つかりません。給与が振り込まれる口座の明細を読み込んでください。読み込み済みなら、金額か支給日の読み取りが違うかもしれません。この給与明細は収入に足していません。',
     'unknown-source': () => '振替の入金ですが、出どころの出金が見つかりません。出金側の口座の明細を読み込むか、「自分の口座」にこの口座を登録してください。いまは収入に数えていません。',
   };
   function renderIssues() {
@@ -476,7 +564,7 @@ export function initMoney({ api, toast }) {
   $('budget-clear').onclick = () => saveBudget(null);
 
   // ---- 明細の読み込み：ファイルを選ぶ → AIが候補を作る → 確かめて記録 ----
-  const imp = { candidates: [], busy: false };
+  const imp = { candidates: [], payslips: [], withholdings: [], busy: false };
   const readAsBase64 = (file) => new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
@@ -485,7 +573,9 @@ export function initMoney({ api, toast }) {
   });
 
   function renderImport() {
-    const reviewing = imp.candidates.length > 0;
+    const docCount = imp.payslips.length + imp.withholdings.length;
+    const reviewing = imp.candidates.length > 0 || docCount > 0;
+    $('import-privacy').hidden = reviewing;
     $('import-pick').hidden = !state.canImport || imp.busy || reviewing;
     $('import-help').hidden = reviewing;
     $('import-off').hidden = state.canImport;
@@ -493,8 +583,10 @@ export function initMoney({ api, toast }) {
     $('import-review').hidden = !reviewing;
     if (!reviewing) return;
     const picked = imp.candidates.filter((c) => c.checked);
-    $('import-save').textContent = `選んだ ${picked.length} 件を記録する`;
-    $('import-save').disabled = picked.length === 0 || imp.busy;
+    $('import-save').textContent = `選んだ ${picked.length + docCount} 件を記録する`;
+    $('import-save').disabled = picked.length + docCount === 0 || imp.busy;
+    $('import-entries-wrap').hidden = imp.candidates.length === 0;
+    $('import-docs').replaceChildren(...imp.payslips.map((p) => payslipNode(p, false)), ...imp.withholdings.map(withholdingNode));
     $('import-list').replaceChildren(...imp.candidates.map((c) => {
       const li = $('candidate-tpl').content.firstElementChild.cloneNode(true);
       li.classList.toggle('off', !c.checked);
@@ -540,10 +632,12 @@ export function initMoney({ api, toast }) {
       });
       // すでに同じ記録がありそうなものは、最初から外しておく（二重に記録しないため）
       imp.candidates = r.candidates.map((c) => ({ ...c, checked: !c.duplicate }));
+      imp.payslips = r.payslips ?? [];
+      imp.withholdings = r.withholdings ?? [];
       const parts = [r.note];
       if (r.dropped) parts.push(`読み取れなかった行が ${r.dropped} 件あります。`);
       $('import-note').textContent = parts.filter(Boolean).join(' ');
-      if (imp.candidates.length === 0) toast(r.note || 'お金の出入りを読み取れませんでした', true);
+      if (imp.candidates.length + imp.payslips.length + imp.withholdings.length === 0) toast(r.note || 'お金の出入りを読み取れませんでした', true);
     } catch (err) {
       toast(err.message, true);
     } finally {
@@ -551,7 +645,7 @@ export function initMoney({ api, toast }) {
       renderImport();
     }
   };
-  $('import-cancel').onclick = () => { imp.candidates = []; renderImport(); };
+  $('import-cancel').onclick = () => { imp.candidates = []; imp.payslips = []; imp.withholdings = []; renderImport(); };
   $('import-save').onclick = async () => {
     const picked = imp.candidates.filter((c) => c.checked);
     imp.busy = true;
@@ -559,12 +653,26 @@ export function initMoney({ api, toast }) {
     $('import-busy').hidden = true;
     try {
       const entries = picked.map(({ type, amount, category, date, memo, categoryEdited }) => ({ type, amount, category, date, memo, categoryEdited: categoryEdited === true }));
-      const { count, adopted } = await api('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ entries, accountId: $('import-account').value || undefined }) });
+      const said = [];
+      // 給与明細・源泉徴収票を先に記録する（失敗したら、取引の記録にも進まない）
+      if (imp.payslips.length + imp.withholdings.length > 0) {
+        const r = await api('/api/money/documents', { method: 'POST', body: JSON.stringify({ payslips: imp.payslips, withholdings: imp.withholdings }) });
+        if (r.payslips) said.push(`給与明細 ${r.payslips} 件`);
+        if (r.withholdings) said.push(`源泉徴収票 ${r.withholdings} 件`);
+        if (r.skipped) said.push(`記録済みの ${r.skipped} 件は飛ばしました`);
+      }
+      const months = [...picked.map((c) => c.date.slice(0, 7)), ...imp.payslips.map((p) => p.payDate.slice(0, 7))];
+      imp.payslips = [];
+      imp.withholdings = [];
+      if (entries.length > 0) {
+        const { count, adopted } = await api('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ entries, accountId: $('import-account').value || undefined }) });
+        said.push(`取引 ${count} 件${adopted ? `（記録済みの ${adopted} 件には、口座だけを付けました）` : ''}`);
+      }
       imp.candidates = [];
       // 取り込んだ中で一番新しい月を表示する
-      state.month = picked.map((c) => c.date.slice(0, 7)).sort().at(-1);
+      if (months.length > 0) state.month = months.sort().at(-1);
       await load();
-      toast(`${count} 件を記録しました${adopted ? `（記録済みの ${adopted} 件には、口座だけを付けました）` : ''}`);
+      toast(`記録しました: ${said.join('、')}`);
     } catch (err) {
       toast(err.message, true);
     } finally {

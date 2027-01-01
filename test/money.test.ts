@@ -343,3 +343,97 @@ test('お金: 口座なしで取り込み済みの行は、口座を選んで取
   assert.equal(store.get(old.id)?.accountId, pay.id);
   assert.equal(store.issues().length, 0);
 });
+
+// ---- 給与明細と源泉徴収票（金額・名前はすべて架空） ----
+const slip = (over: Record<string, unknown> = {}) => ({
+  kind: 'salary',
+  payDate: '2026-12-25',
+  gross: 300000,
+  net: 240000,
+  deductions: [{ name: '健康保険', amount: 15000 }, { name: '厚生年金', amount: 27000 }, { name: '所得税', amount: 8000 }, { name: '住民税', amount: 10000 }],
+  payer: 'サンプル株式会社',
+  ...over,
+});
+
+test('お金: 給与明細は収入に足さず、銀行の入金（同じ金額・支給日の前後3日）と突き合わせる', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  assert.deepEqual(store.addDocuments({ payslips: [slip()] }), { payslips: 1, withholdings: 0, skipped: 0 });
+  // 銀行の明細がまだ無い: 収入は0のまま、確認が必要として出す
+  assert.equal(store.summary('2026-12').income, 0);
+  assert.deepEqual(store.issues().map((i) => [i.issue, i.payslip, i.amount]), [['no-salary-deposit', true, 240000]]);
+
+  // 金額が違う入金・日付が離れた入金とは対にしない
+  store.addMany([bankRow({ type: 'income', category: '給与', amount: 240001, date: '2026-12-25' }), bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-30' })]);
+  assert.equal(store.issues().length, 1);
+
+  // 休日で前倒しになった入金と対になり、収入は入金の1回だけ数える
+  const [dep] = store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-24', memo: 'キュウヨ' })]);
+  const [p] = store.payslips('2026-12');
+  assert.equal(p.entryId, dep.id);
+  assert.equal(store.get(dep.id)?.payslipId, p.id);
+  assert.equal(store.issues().length, 0);
+  assert.equal(store.summary('2026-12').income, 240001 + 240000 + 240000);
+
+  // 同じ給与明細をもう一度読み込んでも二重にならない
+  assert.deepEqual(store.addDocuments({ payslips: [slip()] }), { payslips: 0, withholdings: 0, skipped: 1 });
+  assert.equal(store.payslips('2026-12').length, 1);
+
+  // 入金を消すと、また確認が必要になる。給与明細を消すと、確認も消える
+  store.remove(dep.id);
+  assert.equal(store.issues().length, 1);
+  assert.equal(store.removePayslip(p.id), true);
+  assert.equal(store.issues().length, 0);
+  assert.equal(store.removePayslip(p.id), false);
+});
+
+test('お金: 1つの入金は1枚の給与明細にだけ対応させる。振替の入金は給与と見なさない', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const pay = store.addAccount({ name: 'サンプルペイ' });
+  store.addMany([bankRow({ type: 'income', category: '振替', amount: 240000, date: '2026-12-25', memo: 'チャージ' })], pay.id);
+  store.addDocuments({ payslips: [slip(), slip({ gross: 310000 })] });
+  assert.equal(store.issues().filter((i) => i.payslip).length, 2);
+  store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-25' })]);
+  assert.equal(store.issues().filter((i) => i.payslip).length, 1);
+});
+
+test('お金: 更新（今の記録への反映）で、給与明細の突き合わせもやり直す', async () => {
+  const path = await tempFile('money.json');
+  const store = new MoneyStore(path);
+  store.addDocuments({ payslips: [slip()] });
+  const [dep] = store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-25' })]);
+  await store.save();
+  // 突き合わせの印が無い状態（以前の形式のデータに給与明細だけ足した状態）を作る
+  const raw = JSON.parse(await readFile(path, 'utf8'));
+  delete raw.entries[dep.id].payslipId;
+  delete raw.payslips[0].entryId;
+  raw.payslips[0].issue = 'no-salary-deposit';
+  await writeFile(path, JSON.stringify(raw));
+  const again = new MoneyStore(path);
+  await again.load();
+  assert.equal(again.issues().length, 1);
+  assert.deepEqual(again.reapplyRules(true), { changed: 1, keptManual: 0 });
+  assert.equal(again.issues().length, 1); // 下見では変えない
+  again.reapplyRules();
+  assert.equal(again.issues().length, 0);
+  assert.deepEqual(again.reapplyRules(true), { changed: 0, keptManual: 0 });
+});
+
+test('お金: 源泉徴収票は年ごとの記録として持ち、月の収入には足さない。おかしな内容は断る', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const w = { year: 2026, payment: 4200000, afterDeduction: 2920000, withholdingTax: 82000, socialInsurance: -1, payer: 'サンプル株式会社 1234567890123' };
+  assert.deepEqual(store.addDocuments({ withholdings: [w, { ...w, year: 2025 }] }), { payslips: 0, withholdings: 2, skipped: 0 });
+  assert.deepEqual(store.withholdings.map((x) => x.year), [2026, 2025]);
+  assert.equal(store.withholdings[0].socialInsurance, undefined); // 書かれていない項目は持たない
+  assert.equal(store.withholdings[0].payer, 'サンプル株式会社'); // 長い数字の並び（法人番号など）は保存しない
+  assert.equal(store.summary('2026-12').income, 0);
+  assert.equal(store.issues().length, 0);
+  assert.deepEqual(store.addDocuments({ withholdings: [w] }), { payslips: 0, withholdings: 0, skipped: 1 });
+
+  assert.throws(() => store.addDocuments({}), MoneyInputError);
+  assert.throws(() => store.addDocuments({ withholdings: [{ ...w, year: 26 }] }), MoneyInputError);
+  assert.throws(() => store.addDocuments({ payslips: [slip({ net: 300001 })] }), MoneyInputError); // 手取りが総支給額より多い
+  assert.throws(() => store.addDocuments({ payslips: [slip({ payDate: '2026-02-30' })] }), MoneyInputError);
+  // 1件でもおかしければ、何も記録しない
+  assert.throws(() => store.addDocuments({ payslips: [slip({ payDate: '2026-11-25' }), slip({ gross: 0 })] }), MoneyInputError);
+  assert.equal(store.payslips('2026-11').length, 0);
+});

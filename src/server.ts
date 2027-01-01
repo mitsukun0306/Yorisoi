@@ -190,6 +190,8 @@ export function createAppServer(deps: ServerDeps): Server {
             rules: money.rules,
             accounts: money.accounts,
             issues: money.issues(),
+            payslips: money.payslips(month),
+            withholdings: money.withholdings,
             categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
           });
         }
@@ -212,6 +214,8 @@ export function createAppServer(deps: ServerDeps): Server {
             return send(res, 200, {
               note: result.note,
               dropped: result.dropped,
+              payslips: result.payslips ?? [],
+              withholdings: result.withholdings ?? [],
               candidates: result.candidates.map((c) => {
                 // いまの設定（名前で決めるルール・自分の口座）を当てはめるとどうなるかを、候補の段階で見せる
                 const p = money.preview(c);
@@ -231,6 +235,18 @@ export function createAppServer(deps: ServerDeps): Server {
           const added = money.addMany(entries as Record<string, unknown>[], typeof accountId === 'string' && accountId ? accountId : undefined);
           await money.save();
           return send(res, 201, { count: added.length, adopted: money.lastAdopted });
+        }
+        if (path === '/api/money/documents' && method === 'POST') {
+          const result = money.addDocuments(await readJson(req));
+          await money.save();
+          return send(res, 201, result);
+        }
+        const docId = path.match(/^\/api\/money\/(payslips|withholdings)\/([^/]+)$/);
+        if (docId && method === 'DELETE') {
+          const id = decodeURIComponent(docId[2]);
+          if (!(docId[1] === 'payslips' ? money.removePayslip(id) : money.removeWithholding(id))) throw new HttpError(404, '記録が見つかりません');
+          await money.save();
+          return send(res, 200, { ok: true });
         }
         if (path === '/api/money/entries' && method === 'POST') {
           const entry = money.add(await readJson(req));
