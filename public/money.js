@@ -121,7 +121,7 @@ export function initMoney({ api, toast: showToast }) {
     $('plan-fresh').textContent = `期間: ${period}。${p.lastExpenseDate ? `支出は ${md(p.lastExpenseDate)} の分まで記録されています。それより後に使ったお金は、明細を読み込むか手で記録するまで、ここに反映されません。` : '支出の記録がまだありません。'}固定費は「住まい・水道光熱・通信・サブスク」で、過去3期間の一番多い額を見込んでいます。`;
   }
 
-  /** ITOUCentral に渡している金額（今の期間の 収入 − 固定費 − 生活費の予想）と、その内訳 */
+  /** ITOUCentral に渡している金額（期間の終わりまでに使える残り − これからの生活費の予想）と、その内訳 */
   function renderSurplus() {
     const s = state.data.surplus;
     const card = $('surplus-card');
@@ -130,12 +130,11 @@ export function initMoney({ api, toast: showToast }) {
     const signed = (n) => `${n < 0 ? '−' : ''}${yen(n)}`;
     $('surplus-amount').textContent = s.amount === null ? '　まだ出せません' : `　${signed(s.amount)}`;
     const shared = state.data.surplusShared ? 'ITOUCentral の料金提案には、この金額と期間だけを渡しています（内訳は渡しません）。' : '';
-    $('surplus-note').textContent = `${md(s.from)}〜${md(s.to)} の、収入 − 固定費 − 生活費の予想です。${shared}${s.amount === null ? `${s.reason}。` : s.amount < 0 ? 'マイナスなので、ITOUCentral では 0 円として扱われます。' : ''}`;
-    const livingName = s.livingSource === 'manual' ? '生活費の予想（自分で決めた額）' : `生活費の予想（使った ${yen(s.livingSpent)} + 残り${s.daysToEstimate}日 × 1日 ${yen(s.daily ?? 0)}）`;
+    $('surplus-note').textContent = `${md(s.from)}〜${md(s.to)} の、上の「期間の終わりまでに使える残り」から、これからの生活費の予想を引いた額です。前の期間の赤字や黒字は持ち越しません。${shared}${s.amount === null ? `${s.reason}。` : s.amount < 0 ? 'マイナスなので、ITOUCentral では 0 円として扱われます。' : ''}`;
+    const aheadName = s.livingSource === 'manual' ? `これからの生活費の予想（自分で決めた額 − 使った ${yen(s.livingSpent)}）` : `これからの生活費の予想（残り${s.daysToEstimate}日 × 1日 ${yen(s.daily ?? 0)}）`;
     const list = [];
-    if (s.income !== null) list.push([s.incomeSource === 'estimate' ? '収入（過去の期間のうち一番少ない額）' : '収入（この期間に入った額）', s.income]);
-    list.push(['固定費（払った分）', -s.fixedPaid], ['固定費（これから払う見込み）', -s.fixedUpcoming]);
-    if (s.living !== null) list.push([livingName, -s.living]);
+    if (s.periodLeft !== null) list.push(['期間の終わりまでに使える残り', s.periodLeft]);
+    if (s.livingAhead !== null) list.push([aheadName, -s.livingAhead]);
     if (s.amount !== null) list.push(['開発部に回せるお金', s.amount]);
     $('surplus-rows').replaceChildren(...list.flatMap(([name, amount], i) => {
       const dt = document.createElement('dt');

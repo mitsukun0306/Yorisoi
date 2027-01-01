@@ -25,27 +25,30 @@ async function sample() {
   return store;
 }
 
-test('開発部に回せるお金: 今の期間の 収入 − 固定費 − 生活費の予想。予想は、使った額 + 残りの日数 × 起点からの1日平均', async () => {
+test('開発部に回せるお金: 画面の「期間の終わりまでに使える残り」 − これからの生活費の予想（残りの日数 × 起点からの1日平均）', async () => {
   const store = await sample();
   const d = store.surplusDetail('2027-01-01');
   // 平均: 12/1〜12/31 の31日で 62,000 → 1日 2,000。記録は 12/31 までなので、残り 1/1〜1/24 の24日を見込む
   assert.deepEqual([d.sampleFrom, d.sampleTo, d.sampleDays, d.daily, d.daysToEstimate], ['2026-12-01', '2026-12-31', 31, 2000, 24]);
-  assert.deepEqual([d.income, d.incomeSource, d.fixedPaid, d.fixedUpcoming, d.livingSpent, d.living, d.livingSource], [208000, 'income', 5000, 60000, 14000, 62000, 'average']);
-  assert.equal(d.amount, 208000 - 5000 - 60000 - 62000);
+  // 使える残り = 208,000 − 固定費 65,000 − 使った 14,000。画面の数字と同じ
+  assert.equal(store.plan('2027-01-01').periodLeft, 129000);
+  assert.deepEqual([d.periodLeft, d.livingSpent, d.livingAhead, d.livingSource], [129000, 14000, 48000, 'average']);
+  assert.equal(d.amount, 129000 - 48000);
   assert.deepEqual(store.surplus('2027-01-01'), { amount: 81000, from: '2026-12-25', to: '2027-01-24' });
-  // 手で決めた「使う予算」は収入ではないので、ここには使わない
-  store.setMonthlyBudget(100000);
-  assert.equal(store.surplus('2027-01-01').amount, 81000);
+  // 予算を手で決めていれば、画面の「使える残り」がその額から出るので、ここも同じになる
+  store.setMonthlyBudget(150000);
+  assert.equal(store.plan('2027-01-01').periodLeft, 71000);
+  assert.equal(store.surplus('2027-01-01').amount, 71000 - 48000);
 });
 
 test('開発部に回せるお金: 生活費の予想は自分で決められる。すでにそれより多く使っていれば、使った額にする。自動に戻せる', async () => {
   const store = await sample();
   store.setLivingEstimate(50000);
   let d = store.surplusDetail('2027-01-01');
-  assert.deepEqual([d.living, d.livingSource, d.amount], [50000, 'manual', 93000]);
+  assert.deepEqual([d.livingAhead, d.livingSource, d.amount], [36000, 'manual', 93000]);
   store.setLivingEstimate(10000);
   d = store.surplusDetail('2027-01-01');
-  assert.deepEqual([d.living, d.amount], [14000, 129000]);
+  assert.deepEqual([d.livingAhead, d.amount], [0, 129000]);
   assert.throws(() => store.setLivingEstimate(-1), MoneyInputError);
   store.setLivingEstimate(null);
   assert.equal(store.surplus('2027-01-01').amount, 81000);

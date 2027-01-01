@@ -4,14 +4,14 @@ import type { Payslip } from './payroll.ts';
 import type { MoneyEntry } from './store.ts';
 
 /**
- * 開発部に回せるお金 = 今の期間の、収入 − 固定費 − 生活費の予想。
+ * 開発部に回せるお金 = 「期間の終わりまでに使える残り」 − これからの生活費の予想。
  * Yorisoi の外（ITOUCentral の料金提案）に渡す、ただ1つの数字。
  *
- * - 期間・収入・固定費は「今日あと使えるお金」と同じ数え方（`plan.ts`）。固定費は、払った分とこれから払う見込みの両方。
- *   本人が手で決めた「使う予算」は、収入ではないので使わない。
- * - 生活費（固定費以外の支出）は、今の期間の分はまだ終わっていないので、予想するしかない:
- *     本人が1期間の額を決めていれば、その額（すでにそれより多く使っていれば、使った額）。
- *     決めていなければ、この期間にもう使った額 + 記録がまだ無い残りの日数 × 1日あたりの平均。
+ * - 「期間の終わりまでに使える残り」は、「今日あと使えるお金」の画面と同じ値をそのまま使う（`plan.ts` の periodLeft。本人の指定）。
+ *   収入（または本人が決めた予算）から、固定費（払った分とこれから払う見込み）と、この期間にもう使った額を引いたもの。
+ * - これからの生活費（固定費以外の支出）は、まだ使っていないので、予想するしかない:
+ *     本人が1期間の額を決めていれば、その額からもう使った分を引いた残り。
+ *     決めていなければ、記録がまだ無い残りの日数 × 1日あたりの平均。
  *   1日あたりの平均は、起点の月（設定。初期値は DEFAULT_SURPLUS_START）の1日からの支出だけで出す。それより前の支出は参考にしない（本人の指定）。
  * - 前の期間までの赤字や黒字は持ち越さない。過去の記録は、生活費の予想にだけ使う（本人の指定）。
  * - 記録が足りなくて予想できないときは、数字を作らず amount: null と理由を返す。
@@ -39,17 +39,12 @@ export const SURPLUS_REASONS = {
 
 /** アプリの画面（本人だけが見る）に出す内訳。外には渡さない。 */
 export interface SurplusDetail extends Surplus {
-  /** 数えた収入。出せないときは null */
-  income: number | null;
-  /** 収入の出どころ。income: この期間に入った額 / estimate: 過去の期間のうち一番少ない額 / none: 出せない */
-  incomeSource: 'income' | 'estimate' | 'none';
-  /** 固定費: もう払った額と、これから払う見込み額 */
-  fixedPaid: number;
-  fixedUpcoming: number;
-  /** 生活費: この期間にもう使った額 */
+  /** 「期間の終わりまでに使える残り」（画面と同じ値）。出せないときは null */
+  periodLeft: number | null;
+  /** 生活費: この期間にもう使った額（periodLeft からは引き済み） */
   livingSpent: number;
-  /** 生活費の予想（期間の合計）。出せないときは null */
-  living: number | null;
+  /** これからの生活費の予想。出せないときは null */
+  livingAhead: number | null;
   /** 予想の出どころ。manual: 本人が決めた額 / average: 起点からの平均 / none: 出せない */
   livingSource: 'manual' | 'average' | 'none';
   /** 平均の元: 起点の月、1日あたりの額、元にした日数（from〜to）。平均を出せないときは daily が null */
@@ -62,14 +57,15 @@ export interface SurplusDetail extends Surplus {
   daysToEstimate: number;
 }
 
-type Input = { entries: MoneyEntry[]; payslips: Payslip[]; payday: PaydayRule | null; today: string; startMonth: string; manualLiving: number | null };
+type Input = { entries: MoneyEntry[]; payslips: Payslip[]; payday: PaydayRule | null; manualBudget: number | null; today: string; startMonth: string; manualLiving: number | null };
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 
 export function surplusDetail(input: Input): SurplusDetail {
   const { entries, today, startMonth, manualLiving } = input;
-  const p = spendingPlan({ entries, payslips: input.payslips, payday: input.payday, today, manualBudget: null });
-  const { from, to, fixedPaid, fixedUpcoming } = p;
+  // 画面の「今日あと使えるお金」と同じ計算をそのまま使う（数字が食い違わないように）
+  const p = spendingPlan({ entries, payslips: input.payslips, payday: input.payday, today, manualBudget: input.manualBudget });
+  const { from, to, periodLeft } = p;
 
   // 生活費の1日あたりの平均。起点の月の1日から、支出の記録がある一番新しい日まで（今日より先の日付の記録は使わない）
   const sampleFrom = `${startMonth}-01`;
@@ -83,23 +79,20 @@ export function surplusDetail(input: Input): SurplusDetail {
   const recordedTo = sampleTo !== null && sampleTo >= from ? sampleTo : null;
   const daysToEstimate = recordedTo ? daysBetween(recordedTo, to) : daysBetween(from, to) + 1;
 
-  let estimate: number | null = null;
+  let livingAhead: number | null = null;
   let livingSource: SurplusDetail['livingSource'] = 'none';
   if (manualLiving !== null) {
-    estimate = Math.max(manualLiving, p.spent);
+    livingAhead = Math.max(0, manualLiving - p.spent);
     livingSource = 'manual';
   } else if (daily !== null) {
-    estimate = p.spent + daily * daysToEstimate;
+    livingAhead = daily * daysToEstimate;
     livingSource = 'average';
   }
 
-  const income = p.source === 'income' || p.source === 'estimate' ? p.budget : null;
-  const incomeSource: SurplusDetail['incomeSource'] = income === null ? 'none' : p.source === 'estimate' ? 'estimate' : 'income';
-  const detail = { from, to, income, incomeSource, fixedPaid, fixedUpcoming, livingSpent: p.spent, living: estimate, livingSource, startMonth, daily, sampleFrom, sampleTo, sampleDays, daysToEstimate };
-
-  if (income === null) return { ...detail, amount: null, reason: SURPLUS_REASONS.noIncome };
-  if (estimate === null) return { ...detail, amount: null, reason: SURPLUS_REASONS.noSample };
-  return { ...detail, amount: income - fixedPaid - fixedUpcoming - estimate };
+  const detail = { from, to, periodLeft, livingSpent: p.spent, livingAhead, livingSource, startMonth, daily, sampleFrom, sampleTo, sampleDays, daysToEstimate };
+  if (periodLeft === null) return { ...detail, amount: null, reason: SURPLUS_REASONS.noIncome };
+  if (livingAhead === null) return { ...detail, amount: null, reason: SURPLUS_REASONS.noSample };
+  return { ...detail, amount: periodLeft - livingAhead };
 }
 
 /** 外に渡す形（金額・期間・理由だけ）。内訳はここで落とす。 */

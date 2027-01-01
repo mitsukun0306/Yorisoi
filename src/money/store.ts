@@ -309,10 +309,10 @@ export class MoneyStore {
   }
 
   private surplusInput(today: string) {
-    return { entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, today, startMonth: this.surplusStart, manualLiving: this.livingEstimate };
+    return { entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, manualBudget: this.data.monthlyBudget, today, startMonth: this.surplusStart, manualLiving: this.livingEstimate };
   }
 
-  /** 開発部に回せるお金（今の期間の 収入 − 固定費 − 生活費の予想）。外に渡すのはこの数字と期間だけ。 */
+  /** 開発部に回せるお金（期間の終わりまでに使える残り − これからの生活費の予想）。外に渡すのはこの数字と期間だけ。 */
   surplus(today: string): Surplus {
     return currentSurplus(this.surplusInput(today));
   }
