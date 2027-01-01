@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
-import { currentSurplus, surplusDetail, type Surplus, type SurplusDetail } from './surplus.ts';
+import { lastClosedSurplus, surplusDetail, type Surplus, type SurplusDetail } from './surplus.ts';
 import { parsePaydayRule, paydayForWorkMonth, paydayOf, type PaydayRule } from './payday.ts';
 import { spendingPlan, type SpendingPlan } from './plan.ts';
 import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
@@ -302,9 +302,9 @@ export class MoneyStore {
     return spendingPlan({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, manualBudget: this.data.monthlyBudget, today });
   }
 
-  /** 開発部に回せるお金（今の期間の 収入 − 固定費）。外に渡すのはこの数字と期間だけ。 */
+  /** 開発部に回せるお金（直前に終わった期間の 収入 − 固定費 − 生活費）。外に渡すのはこの数字と期間だけ。 */
   surplus(today: string): Surplus {
-    return currentSurplus({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, today });
+    return lastClosedSurplus({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, today });
   }
 
   /** その内訳。本人がアプリの画面で確かめるためのもので、外には渡さない。 */

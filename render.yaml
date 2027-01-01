@@ -22,7 +22,7 @@ services:
       # 合言葉は Render が長いランダムな文字列を自動で作る（Dashboard の Environment で確認できる）
       - key: YORISOI_ACCESS_TOKEN
         generateValue: true
-      # 開発部に回せるお金（収入 − 固定費）の金額だけを ITOUCentral に渡す入口（/api/funds）専用の合言葉。上の合言葉とは別のもの
+      # 開発部に回せるお金（生活費を引いた月の余り）の金額だけを ITOUCentral に渡す入口（/api/funds）専用の合言葉。上の合言葉とは別のもの
       - key: YORISOI_FUNDS_TOKEN
         generateValue: true
       # ここから下は、作成時に Dashboard で自分の値を入れる（使わないものは空のままでよい）
