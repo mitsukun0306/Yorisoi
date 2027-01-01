@@ -433,10 +433,11 @@ test('アプリ: 給与明細と源泉徴収票を読み取り → 記録 → �
   assert.deepEqual(await (await send('POST', '/api/money/documents', { payslips: analyzed.payslips, withholdings: analyzed.withholdings })).json(), { payslips: 1, withholdings: 1, skipped: 0 });
 
   let m = await month();
-  assert.equal(m.summary.income, 0);
+  // 銀行の明細に入金が無いあいだは、給与明細の手取りを収入に数える
+  assert.deepEqual([m.summary.income, m.summary.payslipIncome], [240000, 240000]);
   assert.equal(m.payslips.length, 1);
   assert.equal(m.withholdings[0].year, 2026);
-  assert.deepEqual(m.issues.map((i: { issue: string }) => i.issue), ['no-salary-deposit']);
+  assert.deepEqual(m.issues, []);
 
   await send('POST', '/api/money/entries/bulk', { entries: [{ type: 'income', amount: 240000, category: '給与', date: '2026-12-25', memo: 'キュウヨ' }] });
   m = await month();
@@ -462,6 +463,11 @@ test('アプリ: 支給日が書かれていない給与明細は、候補とし
   const analyzed = await (await send('POST', '/api/money/import/analyze', { name: 'slip.pdf', data: 'YQ==' })).json();
   assert.equal(analyzed.payslips[0].payDate, undefined);
   assert.deepEqual(analyzed.payslips[0].depositDates, ['2026-12-24']);
+  // 給料日を決めておくと、その決まりから求めた日を入れて返す（本人が確かめる印つき）
+  assert.equal((await send('PUT', '/api/money/payday', { payday: { day: 40, shift: 'before' } })).status, 400);
+  assert.equal((await send('PUT', '/api/money/payday', { payday: { day: 25, shift: 'before' } })).status, 200);
+  const guessed = await (await send('POST', '/api/money/import/analyze', { name: 'slip.pdf', data: 'YQ==' })).json();
+  assert.deepEqual([guessed.payslips[0].payDate, guessed.payslips[0].payDateFromRule], ['2026-12-25', true]);
   assert.equal((await send('POST', '/api/money/documents', { payslips: analyzed.payslips })).status, 400);
   // 本人が支給日を入れれば記録でき、入金と対になる
   assert.equal((await send('POST', '/api/money/documents', { payslips: [{ ...analyzed.payslips[0], payDate: '2026-12-24' }] })).status, 201);

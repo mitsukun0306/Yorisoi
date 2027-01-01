@@ -355,35 +355,48 @@ const slip = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-test('お金: 給与明細は収入に足さず、銀行の入金（同じ金額・支給日の前後3日）と突き合わせる', async () => {
+test('お金: 給与明細は、銀行に入金が無い月だけ手取りを収入に数え、入金が見つかれば入金の側に一本化する', async () => {
   const store = new MoneyStore(await tempFile('money.json'));
   assert.deepEqual(store.addDocuments({ payslips: [slip()] }), { payslips: 1, withholdings: 0, skipped: 0 });
-  // 銀行の明細がまだ無い: 収入は0のまま、確認が必要として出す
-  assert.equal(store.summary('2026-12').income, 0);
-  assert.deepEqual(store.issues().map((i) => [i.issue, i.payslip, i.amount]), [['no-salary-deposit', true, 240000]]);
+  // 銀行の明細が無い月: 手取りを収入に数える。確認が必要には出さない
+  let s = store.summary('2026-12');
+  assert.deepEqual([s.income, s.payslipIncome, s.incomeByCategory], [240000, 240000, [{ category: '給与', amount: 240000 }]]);
+  assert.equal(store.issues().length, 0);
 
-  // 金額が違う入金・日付が離れた入金とは対にしない
-  store.addMany([bankRow({ type: 'income', category: '給与', amount: 240001, date: '2026-12-25' }), bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-30' })]);
-  assert.equal(store.issues().length, 1);
+  // 日付が離れた入金とは対にしない（別の収入として数える）
+  store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-30' })]);
+  assert.equal(store.payslips('2026-12')[0].entryId, undefined);
 
   // 休日で前倒しになった入金と対になり、収入は入金の1回だけ数える
   const [dep] = store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-24', memo: 'キュウヨ' })]);
   const [p] = store.payslips('2026-12');
   assert.equal(p.entryId, dep.id);
+  assert.equal(p.counted, undefined);
   assert.equal(store.get(dep.id)?.payslipId, p.id);
-  assert.equal(store.issues().length, 0);
-  assert.equal(store.summary('2026-12').income, 240001 + 240000 + 240000);
+  s = store.summary('2026-12');
+  assert.deepEqual([s.income, s.payslipIncome], [480000, 0]);
 
   // 同じ給与明細をもう一度読み込んでも二重にならない
   assert.deepEqual(store.addDocuments({ payslips: [slip()] }), { payslips: 0, withholdings: 0, skipped: 1 });
-  assert.equal(store.payslips('2026-12').length, 1);
 
-  // 入金を消すと、また確認が必要になる。給与明細を消すと、確認も消える
+  // 入金を消すと、また給与明細から数える。給与明細を消すと、その分は無くなる
   store.remove(dep.id);
-  assert.equal(store.issues().length, 1);
+  assert.equal(store.summary('2026-12').payslipIncome, 240000);
   assert.equal(store.removePayslip(p.id), true);
-  assert.equal(store.issues().length, 0);
+  assert.equal(store.summary('2026-12').income, 240000);
   assert.equal(store.removePayslip(p.id), false);
+});
+
+test('お金: 近い日に金額の違う給与の入金があるときは、二重に数えず、確認が必要として出す', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  const [dep] = store.addMany([bankRow({ type: 'income', category: '給与', amount: 239000, date: '2026-12-25' })]);
+  store.addDocuments({ payslips: [slip()] });
+  assert.deepEqual(store.issues().map((i) => [i.issue, i.payslip, i.amount]), [['salary-amount-mismatch', true, 240000]]);
+  assert.deepEqual([store.summary('2026-12').income, store.summary('2026-12').payslipIncome], [239000, 0]);
+  // 給与でない入金（カテゴリが別）は、ぶつかるものと見なさない
+  store.update(dep.id, bankRow({ type: 'income', category: '副収入', amount: 239000, date: '2026-12-25' }));
+  assert.equal(store.issues().length, 0);
+  assert.equal(store.summary('2026-12').income, 239000 + 240000);
 });
 
 test('お金: 1つの入金は1枚の給与明細にだけ対応させる。振替の入金は給与と見なさない', async () => {
@@ -391,18 +404,18 @@ test('お金: 1つの入金は1枚の給与明細にだけ対応させる。振�
   const pay = store.addAccount({ name: 'サンプルペイ' });
   store.addMany([bankRow({ type: 'income', category: '振替', amount: 240000, date: '2026-12-25', memo: 'チャージ' })], pay.id);
   store.addDocuments({ payslips: [slip(), slip({ gross: 310000 })] });
-  assert.equal(store.issues().filter((i) => i.payslip).length, 2);
+  assert.equal(store.payslips('2026-12').filter((p) => p.entryId).length, 0);
   store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-25' })]);
-  assert.equal(store.issues().filter((i) => i.payslip).length, 1);
+  assert.equal(store.payslips('2026-12').filter((p) => p.entryId).length, 1);
+  assert.equal(store.payslips('2026-12').filter((p) => p.counted).length, 1);
 });
 
-test('お金: 更新（今の記録への反映）で、給与明細の突き合わせもやり直す', async () => {
+test('お金: 以前の決まりで保存された給与明細も、読み込んだ時点で今の決まりにそろう。更新の下見は変更なしになる', async () => {
   const path = await tempFile('money.json');
   const store = new MoneyStore(path);
   store.addDocuments({ payslips: [slip()] });
   const [dep] = store.addMany([bankRow({ type: 'income', category: '給与', amount: 240000, date: '2026-12-25' })]);
   await store.save();
-  // 突き合わせの印が無い状態（以前の形式のデータに給与明細だけ足した状態）を作る
   const raw = JSON.parse(await readFile(path, 'utf8'));
   delete raw.entries[dep.id].payslipId;
   delete raw.payslips[0].entryId;
@@ -410,12 +423,35 @@ test('お金: 更新（今の記録への反映）で、給与明細の突き合
   await writeFile(path, JSON.stringify(raw));
   const again = new MoneyStore(path);
   await again.load();
-  assert.equal(again.issues().length, 1);
-  assert.deepEqual(again.reapplyRules(true), { changed: 1, keptManual: 0 });
-  assert.equal(again.issues().length, 1); // 下見では変えない
-  again.reapplyRules();
   assert.equal(again.issues().length, 0);
+  assert.equal(again.payslips('2026-12')[0].entryId, dep.id);
   assert.deepEqual(again.reapplyRules(true), { changed: 0, keptManual: 0 });
+});
+
+test('お金: 給料日の決まりから、支給日を求める（土日・祝日・年末年始をよける）', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  assert.equal(store.guessPayDate({ forMonth: '2026-09' }), undefined); // 決まりが無ければ求めない
+  store.setPayday({ day: 25, shift: 'before' });
+  assert.equal(store.guessPayDate({ forMonth: '2026-09' }), '2026-09-25'); // 金曜
+  assert.equal(store.guessPayDate({ forMonth: '2026-10' }), '2026-10-23'); // 25日が日曜 → 金曜
+  assert.equal(store.guessPayDate({ issueDate: '2026-07-10', forMonth: '2026-06' }), '2026-07-24'); // 発行日の月を優先。25日が土曜
+  assert.equal(store.guessPayDate({}), undefined);
+  store.setPayday({ day: 25, shift: 'after' });
+  assert.equal(store.guessPayDate({ forMonth: '2026-10' }), '2026-10-26');
+  store.setPayday({ day: 23, shift: 'before' });
+  assert.equal(store.guessPayDate({ forMonth: '2026-11' }), '2026-11-20'); // 23日は祝日（月曜）→ 前の金曜
+  assert.equal(store.guessPayDate({ forMonth: '2026-09' }), '2026-09-18'); // 21〜23日が連休 → 18日（金）
+  store.setPayday({ day: 31, shift: 'before' });
+  assert.equal(store.guessPayDate({ forMonth: '2026-12' }), '2026-12-30'); // 12/31 は銀行が休み
+  assert.equal(store.guessPayDate({ forMonth: '2027-02' }), '2027-02-26'); // 月末（28日は日曜）
+  store.setPayday({ day: 3, shift: 'after' });
+  assert.equal(store.guessPayDate({ forMonth: '2027-01' }), '2027-01-04'); // 1/3 は銀行が休み
+  store.setPayday({ day: 25, shift: 'none' });
+  assert.equal(store.guessPayDate({ forMonth: '2026-10' }), '2026-10-25');
+  assert.throws(() => store.setPayday({ day: 0, shift: 'before' }), MoneyInputError);
+  assert.throws(() => store.setPayday({ day: 25, shift: 'x' }), MoneyInputError);
+  store.setPayday(null);
+  assert.equal(store.payday, null);
 });
 
 test('お金: 源泉徴収票は年ごとの記録として持ち、月の収入には足さない。おかしな内容は断る', async () => {
