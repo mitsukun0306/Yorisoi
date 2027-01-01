@@ -5,6 +5,7 @@ import { bootstrap } from './bootstrap.ts';
 import { formatMention } from './core/format.ts';
 import type { SyncResult } from './core/yorisoi.ts';
 import { dirname, join } from 'node:path';
+import { MoneyStore } from './money/store.ts';
 import { InAppNotifier } from './notifiers/in-app.ts';
 import { PushNotifier } from './notifiers/push.ts';
 import { createAppServer } from './server.ts';
@@ -66,11 +67,15 @@ async function main(argv: string[]): Promise<number> {
         // 合言葉が受信箱と返信を守る唯一の鍵なので、総当たりで破られない長さを求める
         throw new Error(`YORISOI_ACCESS_TOKEN（合言葉）は${MIN_TOKEN_LENGTH}文字以上にしてください（推測されにくい、ランダムな文字列がおすすめです）`);
       }
+      // 収入・支出の記録も、受信箱のデータと同じフォルダに保存する（クラウドでは消えないディスクの中）
+      const money = new MoneyStore(env.YORISOI_MONEY_FILE || join(dirname(env.YORISOI_DATA_FILE || 'data/mentions.json'), 'money.json'));
+      await money.load();
       const server = createAppServer({
         app,
         store,
         inApp,
         push,
+        money,
         accessToken: env.YORISOI_ACCESS_TOKEN || undefined,
         platforms: adapters.map((a) => a.platform),
         publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
