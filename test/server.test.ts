@@ -7,7 +7,7 @@ import { MentionStore } from '../src/core/store.ts';
 import { Yorisoi } from '../src/core/yorisoi.ts';
 import { DEFAULT_AUTO_REPLY } from '../src/core/rules.ts';
 import type { Mention } from '../src/core/types.ts';
-import { AnalyzeError, type Analyzer, type StatementFile } from '../src/money/analyze.ts';
+import { AnalyzeError, type Analyzer, type Recategorizer, type StatementFile } from '../src/money/analyze.ts';
 import { MoneyStore } from '../src/money/store.ts';
 import { InAppNotifier } from '../src/notifiers/in-app.ts';
 import { PushNotifier } from '../src/notifiers/push.ts';
@@ -24,7 +24,7 @@ const mention = (id: string, text: string): Mention => ({
   replyRef: {},
 });
 
-async function start(accessToken?: string, analyze?: Analyzer) {
+async function start(accessToken?: string, analyze?: Analyzer, recategorize?: Recategorizer) {
   const store = new MentionStore(await tempFile());
   const adapter = new MockAdapter([mention('1.0', 'レビューお願いします')], 'slack');
   const inApp = new InAppNotifier();
@@ -43,6 +43,7 @@ async function start(accessToken?: string, analyze?: Analyzer) {
     push,
     money,
     analyze,
+    recategorize,
     accessToken,
     platforms: ['slack'],
     publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
@@ -313,7 +314,7 @@ test('アプリ: 収入に数えないルールの登録 → 今の記録を更�
   t.after(s.close);
   const send = (method: string, path: string, body?: unknown) =>
     fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  await send('POST', '/api/money/entries', { type: 'income', amount: 30000, category: 'その他', date: '2026-12-01', memo: '振込 スズキ ハナコ' });
+  await send('POST', '/api/money/entries/bulk', { entries: [{ type: 'income', amount: 30000, category: 'その他', date: '2026-12-01', memo: '振込 スズキ ハナコ' }] });
 
   assert.equal((await send('POST', '/api/money/rules', { keywords: ['ス'] })).status, 400);
   const created = await send('POST', '/api/money/rules', { keywords: ['鈴木花子', 'スズキハナコ'] });
@@ -324,10 +325,11 @@ test('アプリ: 収入に数えないルールの登録 → 今の記録を更�
   let month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
   assert.equal(month.rules.length, 1);
   assert.equal(month.summary.income, 30000);
-  assert.deepEqual(await (await send('POST', '/api/money/reapply', { dryRun: true })).json(), { changed: 1, keptManual: 0 });
+  // AIでの付け直しが使えないときは、その旨が分かる
+  assert.deepEqual(await (await send('POST', '/api/money/reapply', { dryRun: true })).json(), { changed: 1, keptManual: 0, ai: { available: false, targets: 0, estimateYen: 0 } });
   assert.equal((await (await fetch(`${s.base}/api/money?month=2026-12`)).json()).summary.income, 30000);
 
-  assert.deepEqual(await (await send('POST', '/api/money/reapply', {})).json(), { changed: 1, keptManual: 0 });
+  assert.deepEqual(await (await send('POST', '/api/money/reapply', { ai: true })).json(), { changed: 1, keptManual: 0, aiTargets: 0, aiChanged: 0 });
   month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
   assert.deepEqual([month.summary.income, month.summary.excludedIncome], [0, 30000]);
   assert.equal(month.entries[0].category, '仕送り');
@@ -339,4 +341,40 @@ test('アプリ: 収入に数えないルールの登録 → 今の記録を更�
 
   assert.equal((await send('DELETE', `/api/money/rules/${rule.id}`)).status, 200);
   assert.equal((await send('DELETE', `/api/money/rules/${rule.id}`)).status, 404);
+});
+
+test('アプリ: 更新でAIの付け直しを選ぶと、対象だけをAIに渡してカテゴリを入れ替える。選ばなければAIは呼ばない', async (t) => {
+  const seen: { memo: string }[][] = [];
+  let fail = false;
+  const s = await start(undefined, undefined, async (items, ctx) => {
+    if (fail) throw new AnalyzeError('AIの利用量の上限に当たりました', 502);
+    seen.push(items);
+    assert.ok(ctx.categories.expense.includes('サブスク'));
+    return items.map((it) => (it.memo === '動画配信' ? 'サブスク' : it.category));
+  });
+  t.after(s.close);
+  const send = (method: string, path: string, body?: unknown) =>
+    fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const row = { type: 'expense', amount: 980, category: 'その他', date: '2026-12-05' };
+  await send('POST', '/api/money/entries/bulk', {
+    entries: [{ ...row, memo: '動画配信' }, { ...row, memo: 'スーパー', category: '食費' }, { ...row, memo: '自分で決めた', categoryEdited: true }],
+  });
+  await send('POST', '/api/money/entries', { ...row, memo: '手入力' });
+
+  const plan = await (await send('POST', '/api/money/reapply', { dryRun: true })).json();
+  assert.deepEqual(plan.ai, { available: true, targets: 2, estimateYen: 4 });
+  // AIを選ばない更新では、AIに何も送らない
+  assert.deepEqual(await (await send('POST', '/api/money/reapply', {})).json(), { changed: 0, keptManual: 0, aiTargets: 0, aiChanged: 0 });
+  assert.equal(seen.length, 0);
+
+  assert.deepEqual(await (await send('POST', '/api/money/reapply', { ai: true })).json(), { changed: 0, keptManual: 0, aiTargets: 2, aiChanged: 1 });
+  assert.deepEqual(seen[0].map((i) => i.memo), ['動画配信', 'スーパー']);
+  const month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  const cat = (memo: string) => month.entries.find((e: { memo?: string }) => e.memo === memo).category;
+  assert.deepEqual([cat('動画配信'), cat('スーパー'), cat('自分で決めた'), cat('手入力')], ['サブスク', '食費', 'その他', 'その他']);
+
+  fail = true;
+  const failed = await send('POST', '/api/money/reapply', { ai: true });
+  assert.equal(failed.status, 502);
+  assert.match((await failed.json()).error, /上限/);
 });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type Anthropic from '@anthropic-ai/sdk';
-import { AnalyzeError, createClaudeAnalyzer, decodeText, splitStatementText, toCandidates } from '../src/money/analyze.ts';
+import { AnalyzeError, createClaudeAnalyzer, createClaudeRecategorizer, decodeText, splitStatementText, toCandidates } from '../src/money/analyze.ts';
 
 const ctx = { categories: { expense: ['食費', 'その他'], income: ['給与', 'その他'] }, today: '2027-01-01' };
 
@@ -103,4 +103,27 @@ test('明細: 途中で切れた返事や、断られた返事は記録の候補
   }
   const { client } = fakeClient([{ text: '{こわれた' }]);
   await assert.rejects(createClaudeAnalyzer({ client })({ name: 'a.csv', mime: 'text/csv', data: Buffer.from('a,1') }, ctx), AnalyzeError);
+});
+
+test('付け直し: 番号つきの一覧を渡し、返ってきた番号どおりにカテゴリを戻す（分割にも対応）', async () => {
+  const items = Array.from({ length: 450 }, (_, i) => ({ type: 'expense' as const, amount: 100 + i, memo: `店${i + 1}番\n改行つき`, category: 'その他' }));
+  const { client, calls } = fakeClient([
+    { text: JSON.stringify({ results: [{ no: 1, category: '食費' }, { no: 300, category: ' 食費 ' }, { no: 301, category: '範囲外' }, { no: 0, category: 'x' }, { no: 'a', category: 'x' }] }) },
+    { text: JSON.stringify({ results: [{ no: 150, category: '食費' }] }) },
+  ]);
+  const out = await createClaudeRecategorizer({ client })(items, ctx);
+  assert.equal(calls.length, 2);
+  assert.equal(out.length, 450);
+  assert.deepEqual([out[0], out[1], out[299], out[300], out[449]], ['食費', undefined, '食費', undefined, '食費']);
+  const sent = calls[0].messages[0].content[0].text as string;
+  assert.match(sent, /^1 \/ expense \/ 100 \/ 店1番 改行つき \/ その他$/m);
+  assert.ok(!sent.includes('店301番'));
+  assert.match(calls[0].system, /食費、その他/);
+});
+
+test('付け直し: 多すぎる件数は、AIに送らずに断る', async () => {
+  const { client, calls } = fakeClient([{ text: '{}' }]);
+  const items = Array.from({ length: 6001 }, () => ({ type: 'expense' as const, amount: 1, memo: 'a', category: 'その他' }));
+  await assert.rejects(createClaudeRecategorizer({ client })(items, ctx), AnalyzeError);
+  assert.equal(calls.length, 0);
 });

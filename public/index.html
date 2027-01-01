@@ -89,7 +89,7 @@
         <h3>明細を読み込む</h3>
         <p id="import-help" class="help">銀行やカードの明細（CSV・PDF・画面の写真）を選ぶと、AIが読み取って記録の候補を作ります。確かめてから記録します。</p>
         <p id="import-off" class="notice" hidden>明細の読み込みは、まだ使えません。AIのAPIキー（ANTHROPIC_API_KEY）を設定すると使えるようになります。</p>
-        <label id="import-pick" class="button primary file-button">
+        <label id="import-pick" class="button primary file-button" hidden>
           明細ファイルを選ぶ
           <input id="import-file" type="file" accept=".csv,.tsv,.txt,.pdf,text/csv,text/plain,application/pdf,image/jpeg,image/png,image/webp,image/gif" hidden>
         </label>
@@ -150,11 +150,20 @@
             <button type="submit" class="primary">登録する</button>
           </div>
         </form>
-        <div class="reapply">
-          <p class="help">登録や削除をしたあとは、下のボタンで今ある記録にも反映できます。手で直したカテゴリは変えません。</p>
+      </details>
+
+      <div id="update-card" class="card">
+        <h3>今の記録を更新する</h3>
+        <p class="help">ルールやカテゴリなどの設定を変えたあとに押すと、すでにある記録にも反映します。自分で決めたカテゴリは変えません。</p>
+        <label id="update-ai-wrap" class="check-line" hidden>
+          <input id="update-ai" type="checkbox">
+          <span>AIでカテゴリも付け直す（記録のメモと金額をAIに送ります。料金がかかります）</span>
+        </label>
+        <p id="update-plan" class="notice" hidden></p>
+        <div class="reply-actions">
           <button type="button" id="reapply-btn" class="ghost">今の記録を更新する</button>
         </div>
-      </details>
+      </div>
 
       <div id="breakdown-card" class="card" hidden>
         <h3>支出の内訳</h3>

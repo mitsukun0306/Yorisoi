@@ -4,7 +4,8 @@ import { extname, join, normalize } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { MentionStore } from './core/store.ts';
 import type { Yorisoi } from './core/yorisoi.ts';
-import { AnalyzeError, MAX_FILE_BYTES, type Analyzer } from './money/analyze.ts';
+import { AnalyzeError, MAX_FILE_BYTES, type Analyzer, type Recategorizer } from './money/analyze.ts';
+import { planUpdate, runUpdate } from './money/update.ts';
 import { MoneyInputError, isValidMonth, type MoneyStore } from './money/store.ts';
 import type { InAppNotifier } from './notifiers/in-app.ts';
 import type { PushNotifier } from './notifiers/push.ts';
@@ -19,6 +20,8 @@ export interface ServerDeps {
   money?: MoneyStore;
   /** 明細ファイルをAIで解析する仕組み。無ければ（APIキーが未設定なら）読み込みは使えない */
   analyze?: Analyzer;
+  /** 記録のカテゴリをAIで付け直す仕組み。無ければ、更新ボタンはルールの反映だけを行う */
+  recategorize?: Recategorizer;
   /** 設定されていれば、すべてのAPIでこの合言葉を求める */
   accessToken?: string;
   /** 有効になっているサービスの名前（画面の表示用） */
@@ -244,11 +247,23 @@ export function createAppServer(deps: ServerDeps): Server {
           return send(res, 200, { ok: true });
         }
         if (path === '/api/money/reapply' && method === 'POST') {
-          // dryRun: true なら、何件変わるかを数えるだけ（書き換えない）
-          const { dryRun } = await readJson(req);
-          const result = money.reapplyRules(dryRun === true);
-          if (dryRun !== true && result.changed > 0) await money.save();
-          return send(res, 200, result);
+          // 「今の記録を更新する」。dryRun: true なら、何が起きるかを調べるだけ（書き換えない・AIにも送らない）
+          const { dryRun, ai } = await readJson(req);
+          if (dryRun === true) return send(res, 200, planUpdate(money, deps.recategorize));
+          const useAi = ai === true && Boolean(deps.recategorize);
+          if (useAi && analyzing) throw new HttpError(429, 'いまAIが別の処理をしています。終わってからもう一度試してください');
+          if (useAi) analyzing = true;
+          try {
+            const result = await runUpdate(money, { ai: useAi, recategorize: deps.recategorize });
+            return send(res, 200, result);
+          } catch (err) {
+            if (err instanceof AnalyzeError) throw new HttpError(err.status, err.message);
+            throw err;
+          } finally {
+            if (useAi) analyzing = false;
+            // 途中でAIが失敗しても、先に済んだルールの反映は保存する
+            await money.save();
+          }
         }
         if (path === '/api/money/budget' && method === 'PUT') {
           const { amount } = await readJson(req);

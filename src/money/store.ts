@@ -20,6 +20,8 @@ export interface MoneyEntry {
   excluded?: true;
   /** どのルールでカテゴリと excluded が決まったか */
   ruleId?: string;
+  /** カテゴリを決めたのが本人（user）かAI（ai）か。本人が決めたものは、更新で上書きしない */
+  categoryBy?: 'user' | 'ai';
   createdAt: string;
   updatedAt?: string;
 }
@@ -87,11 +89,20 @@ function parseRuleInput(input: Record<string, unknown>): Omit<IncomeRule, 'id'> 
   return { keywords, category };
 }
 
+/**
+ * カテゴリを本人が決めた記録か。更新（ルールやAIでの付け直し）で上書きしてはいけないものの目印。
+ * categoryBy が無い古い記録は、手入力か、あとから直したものを本人が決めたとみなす。
+ */
+export function isUserCategory(e: MoneyEntry): boolean {
+  if (e.categoryBy) return e.categoryBy === 'user';
+  return e.updatedAt !== undefined || e.source !== 'import';
+}
+
 /** ルールを今の記録に反映したときの結果。 */
 export interface ReapplyResult {
   /** 「収入に数えない」の印やカテゴリが変わった件数 */
   changed: number;
-  /** 手で直してあったため、カテゴリはそのままにした件数 */
+  /** 本人が決めたカテゴリだったため、カテゴリはそのままにした件数 */
   keptManual: number;
 }
 
@@ -175,7 +186,7 @@ export class MoneyStore {
   }
 
   add(input: Record<string, unknown>, now = new Date()): MoneyEntry {
-    const entry: MoneyEntry = this.withRule({ id: randomUUID(), ...parseEntryInput(input), createdAt: now.toISOString() });
+    const entry: MoneyEntry = this.withRule({ id: randomUUID(), ...parseEntryInput(input), categoryBy: 'user', createdAt: now.toISOString() });
     this.data.entries[entry.id] = entry;
     return entry;
   }
@@ -184,7 +195,8 @@ export class MoneyStore {
   addMany(inputs: Record<string, unknown>[], now = new Date()): MoneyEntry[] {
     const parsed = inputs.map((input, i) => {
       try {
-        return parseEntryInput(input);
+        // 候補の画面で本人がカテゴリを選び直したものは、本人が決めたカテゴリとして覚えておく
+        return { ...parseEntryInput(input), categoryBy: input.categoryEdited === true ? ('user' as const) : ('ai' as const) };
       } catch (err) {
         throw new MoneyInputError(`${i + 1}件目: ${(err as Error).message}`);
       }
@@ -202,7 +214,7 @@ export class MoneyStore {
   update(id: string, input: Record<string, unknown>, now = new Date()): MoneyEntry | undefined {
     const old = this.data.entries[id];
     if (!old) return undefined;
-    const entry: MoneyEntry = { id, ...parseEntryInput(input), ...(old.source ? { source: old.source } : {}), createdAt: old.createdAt, updatedAt: now.toISOString() };
+    const entry: MoneyEntry = { id, ...parseEntryInput(input), ...(old.source ? { source: old.source } : {}), categoryBy: 'user', createdAt: old.createdAt, updatedAt: now.toISOString() };
     // 「収入に数えない」かどうかは、直したあとの内容でルールから決め直す。カテゴリは手で決めたものを優先する
     const rule = this.matchRule(entry);
     if (rule) Object.assign(entry, { excluded: true, ruleId: rule.id });
@@ -252,7 +264,9 @@ export class MoneyStore {
   /** 新しく記録するものにルールを当てはめる。 */
   private withRule(entry: MoneyEntry): MoneyEntry {
     const rule = this.matchRule(entry);
-    return rule ? { ...entry, category: rule.category, excluded: true, ruleId: rule.id } : entry;
+    if (!rule) return entry;
+    // 本人が選んだカテゴリはそのままにし、「収入に数えない」の印だけ付ける
+    return { ...entry, ...(isUserCategory(entry) ? {} : { category: rule.category }), excluded: true, ruleId: rule.id };
   }
 
   get rules(): IncomeRule[] {
@@ -275,14 +289,14 @@ export class MoneyStore {
   /**
    * いまのルールを、すでにある記録すべてに当てはめ直す。
    * 「収入に数えない」の印はルールだけで決まるので、全件で付け直す。
-   * カテゴリは、手で直してある記録（updatedAt がある）では変えない。
+   * カテゴリは、本人が決めた記録では変えない。
    * dryRun なら、何件変わるかを数えるだけで書き換えない。
    */
   reapplyRules(dryRun = false): ReapplyResult {
     const result: ReapplyResult = { changed: 0, keptManual: 0 };
     for (const e of Object.values(this.data.entries)) {
       const rule = this.matchRule(e);
-      const manual = e.updatedAt !== undefined;
+      const manual = isUserCategory(e);
       const next: { excluded?: true; ruleId?: string; category: string } = { category: e.category };
       if (rule) {
         next.excluded = true;
@@ -304,6 +318,28 @@ export class MoneyStore {
       }
     }
     return result;
+  }
+
+  /** AIでカテゴリを付け直してよい記録（本人が決めたもの・ルールで決まったもの・メモが無いものは除く）。 */
+  recategorizeTargets(): MoneyEntry[] {
+    return Object.values(this.data.entries)
+      .filter((e) => !isUserCategory(e) && !e.ruleId && Boolean(e.memo))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** AIが付け直したカテゴリを記録に入れる。選べるカテゴリ以外や、対象外の記録は無視する。変わった件数を返す。 */
+  applyCategories(categories: Map<string, string>): number {
+    const allowed = new Set(this.recategorizeTargets().map((e) => e.id));
+    let changed = 0;
+    for (const [id, category] of categories) {
+      const e = this.data.entries[id];
+      if (!e || !allowed.has(id) || !this.categoryChoices(e.type).includes(category)) continue;
+      e.categoryBy = 'ai';
+      if (e.category === category) continue;
+      e.category = category;
+      changed++;
+    }
+    return changed;
   }
 
   /** これまでに使ったカテゴリ（よく使う順）。入力の候補に出す。 */

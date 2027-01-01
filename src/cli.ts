@@ -5,7 +5,7 @@ import { bootstrap } from './bootstrap.ts';
 import { formatMention } from './core/format.ts';
 import type { SyncResult } from './core/yorisoi.ts';
 import { dirname, join } from 'node:path';
-import { createClaudeAnalyzer, demoAnalyzer } from './money/analyze.ts';
+import { createClaudeAnalyzer, createClaudeRecategorizer, demoAnalyzer, demoRecategorizer } from './money/analyze.ts';
 import { MoneyStore } from './money/store.ts';
 import { InAppNotifier } from './notifiers/in-app.ts';
 import { PushNotifier } from './notifiers/push.ts';
@@ -82,6 +82,11 @@ async function main(argv: string[]): Promise<number> {
           ? createClaudeAnalyzer({ model: env.YORISOI_AI_MODEL || undefined })
           : env.YORISOI_MOCK === '1'
             ? demoAnalyzer()
+            : undefined,
+        recategorize: env.ANTHROPIC_API_KEY
+          ? createClaudeRecategorizer({ model: env.YORISOI_AI_MODEL || undefined })
+          : env.YORISOI_MOCK === '1'
+            ? demoRecategorizer()
             : undefined,
         accessToken: env.YORISOI_ACCESS_TOKEN || undefined,
         platforms: adapters.map((a) => a.platform),

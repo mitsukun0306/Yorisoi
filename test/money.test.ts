@@ -104,44 +104,48 @@ test('お金: 名前の照合は、半角カナ・空白・小さいカナ・ひ
 test('お金: ルールに当てはまる入金は、カテゴリを付けて収入の合計から外す', async () => {
   const store = new MoneyStore(await tempFile('money.json'));
   store.addRule({ keywords: ['山田太郎', 'ヤマダタロウ'] });
-  const e = store.add(gift);
-  store.addMany([{ ...gift, memo: '山田　太郎', date: '2026-12-20' }]);
+  const [imported] = store.addMany([gift, { ...gift, memo: '山田　太郎', date: '2026-12-20', categoryEdited: true }]);
+  const typed = store.add({ ...gift, category: 'お祝い', date: '2026-12-21' });
   store.add({ type: 'income', amount: 200000, category: '給与', date: '2026-12-25', memo: 'ヤマダ商事' });
   store.add({ type: 'expense', amount: 3000, category: '交際', date: '2026-12-26', memo: 'ヤマダ タロウ へ送金' }); // 支出は対象外
 
-  assert.equal(e.category, '仕送り');
-  assert.equal(e.excluded, true);
+  // 明細から取り込んだものはルールのカテゴリになる。本人が選んだカテゴリはそのままで、数え方だけ変わる
+  assert.equal(imported.category, '仕送り');
+  assert.equal(imported.excluded, true);
+  assert.equal(typed.category, 'お祝い');
+  assert.equal(typed.excluded, true);
   const s = store.summary('2026-12');
   assert.equal(s.income, 200000);
-  assert.equal(s.excludedIncome, 100000);
+  assert.equal(s.excludedIncome, 150000);
   assert.equal(s.expense, 3000);
   assert.equal(s.balance, 197000);
   assert.deepEqual(s.incomeByCategory, [{ category: '給与', amount: 200000 }]);
 });
 
-test('お金: 更新（ルールの当てはめ直し）は今ある記録に反映し、手で直したカテゴリは変えない', async () => {
+test('お金: 更新（ルールの当てはめ直し）は今ある記録に反映し、本人が決めたカテゴリは変えない', async () => {
   const path = await tempFile('money.json');
   const store = new MoneyStore(path);
-  const a = store.add(gift);
-  const b = store.add({ ...gift, date: '2026-11-10' });
+  const [a, b, c] = store.addMany([gift, { ...gift, date: '2026-11-10' }, { ...gift, date: '2026-10-10', category: 'お祝い', categoryEdited: true }]);
   const salary = store.add({ type: 'income', amount: 200000, category: '給与', date: '2026-12-25', memo: '給与' });
-  store.update(b.id, { ...gift, date: '2026-11-10', category: 'お祝い' }); // 手で直した
+  store.update(b.id, { ...gift, date: '2026-11-10', category: 'お祝い' }); // あとから手で直した
   assert.equal(store.summary('2026-12').income, 250000);
 
   const rule = store.addRule({ keywords: ['ヤマダ タロウ'], category: '仕送り' });
   // 数えるだけのときは書き換えない
-  assert.deepEqual(store.reapplyRules(true), { changed: 2, keptManual: 1 });
+  assert.deepEqual(store.reapplyRules(true), { changed: 3, keptManual: 2 });
   assert.equal(store.get(a.id)?.excluded, undefined);
 
-  assert.deepEqual(store.reapplyRules(), { changed: 2, keptManual: 1 });
+  assert.deepEqual(store.reapplyRules(), { changed: 3, keptManual: 2 });
   assert.equal(store.get(a.id)?.category, '仕送り');
   assert.equal(store.get(a.id)?.updatedAt, undefined);
   assert.equal(store.get(b.id)?.category, 'お祝い');
   assert.equal(store.get(b.id)?.excluded, true);
+  assert.equal(store.get(c.id)?.category, 'お祝い');
+  assert.equal(store.get(c.id)?.excluded, true);
   assert.deepEqual(store.get(salary.id), salary);
   assert.equal(store.summary('2026-12').income, 200000);
   assert.equal(store.summary('2026-11').excludedIncome, 50000);
-  assert.deepEqual(store.reapplyRules(), { changed: 0, keptManual: 1 });
+  assert.deepEqual(store.reapplyRules(), { changed: 0, keptManual: 2 });
 
   // 保存して読み直しても、ルールと印は残る
   await store.save();
@@ -152,10 +156,39 @@ test('お金: 更新（ルールの当てはめ直し）は今ある記録に反
 
   // ルールを消して更新すると、収入に戻る
   assert.equal(again.removeRule(rule.id), true);
-  assert.deepEqual(again.reapplyRules(), { changed: 2, keptManual: 0 });
+  assert.deepEqual(again.reapplyRules(), { changed: 3, keptManual: 0 });
   assert.equal(again.summary('2026-12').income, 250000);
   assert.equal(again.get(a.id)?.category, 'その他');
   assert.equal(again.get(b.id)?.category, 'お祝い');
+});
+
+test('お金: AIでの付け直しの対象は、AIが付けたカテゴリの記録だけ。本人が決めたもの・ルールのものは触らない', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  store.addRule({ keywords: ['ヤマダ タロウ'] });
+  const shop = { type: 'expense', amount: 980, category: 'その他', date: '2026-12-05', memo: '動画配信サービス' };
+  const [ai, , chosen, ruled] = store.addMany([shop, { ...shop, memo: '' }, { ...shop, memo: '本屋', categoryEdited: true }, gift]);
+  const typed = store.add({ ...shop, memo: '手入力' });
+  const edited = store.addMany([{ ...shop, memo: 'あとで直す' }])[0];
+  store.update(edited.id, { ...shop, memo: 'あとで直す', category: '趣味・娯楽' });
+
+  assert.deepEqual(store.recategorizeTargets().map((e) => e.id), [ai.id]);
+  const changed = store.applyCategories(new Map([
+    [ai.id, 'サブスク'],
+    [chosen.id, 'サブスク'], // 本人が選んだもの
+    [ruled.id, '給与'], // ルールで決まったもの
+    [typed.id, 'サブスク'], // 手入力
+    [edited.id, 'サブスク'], // あとから直したもの
+    ['nope', 'サブスク'],
+  ]));
+  assert.equal(changed, 1);
+  assert.equal(store.get(ai.id)?.category, 'サブスク');
+  assert.equal(store.get(chosen.id)?.category, 'その他');
+  assert.equal(store.get(ruled.id)?.category, '仕送り');
+  assert.equal(store.get(typed.id)?.category, 'その他');
+  assert.equal(store.get(edited.id)?.category, '趣味・娯楽');
+  // 選べないカテゴリをAIが返しても入れない
+  assert.equal(store.applyCategories(new Map([[ai.id, '存在しないカテゴリ']])), 0);
+  assert.equal(store.get(ai.id)?.category, 'サブスク');
 });
 
 test('お金: 短すぎる名前や空のルールは受け付けない', async () => {
