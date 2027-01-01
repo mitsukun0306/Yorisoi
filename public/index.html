@@ -55,6 +55,30 @@
       </div>
     </section>
     <section id="money" data-screen="money" hidden>
+      <div id="plan-card" class="card plan">
+        <h3>今日あと使えるお金</h3>
+        <p id="plan-today" class="plan-today"></p>
+        <p id="plan-daily" class="plan-line"></p>
+        <p id="plan-warn" class="plan-warn" hidden></p>
+        <dl id="plan-rows" class="doc-rows"></dl>
+        <p id="plan-fresh" class="help"></p>
+        <div class="budget-head">
+          <span id="budget-text"></span>
+          <button id="budget-edit" type="button" class="ghost small"></button>
+        </div>
+        <form id="budget-form" class="inline-form" hidden>
+          <label for="budget-input">この期間に使う予算（円）。自分で決めた額は、自動の計算や「今の記録を更新する」では変わりません。</label>
+          <div class="row">
+            <input id="budget-input" type="text" inputmode="numeric" autocomplete="off" placeholder="例: 150000">
+            <button type="submit" class="primary">決める</button>
+            <button type="button" id="budget-clear" class="ghost">自動に戻す</button>
+          </div>
+        </form>
+        <div class="reply-actions">
+          <button id="plan-record" type="button" class="primary">使ったお金を記録する</button>
+        </div>
+      </div>
+
       <div class="month-nav">
         <button id="month-prev" type="button" class="ghost" aria-label="前の月">‹</button>
         <h2 id="month-label"></h2>
@@ -68,21 +92,6 @@
           <div><dt>収支</dt><dd id="sum-balance"></dd></div>
         </dl>
         <p id="sum-excluded" class="excluded-line" hidden></p>
-        <div class="budget">
-          <div class="budget-head">
-            <span id="budget-text"></span>
-            <button id="budget-edit" type="button" class="ghost small"></button>
-          </div>
-          <div id="budget-bar" class="bar" hidden><span></span></div>
-          <form id="budget-form" class="inline-form" hidden>
-            <label for="budget-input">1か月の支出の予算（円）</label>
-            <div class="row">
-              <input id="budget-input" type="text" inputmode="numeric" autocomplete="off" placeholder="例: 150000">
-              <button type="submit" class="primary">決める</button>
-              <button type="button" id="budget-clear" class="ghost">なしにする</button>
-            </div>
-          </form>
-        </div>
       </div>
 
       <button id="issues-open" type="button" class="issues-open" hidden></button>

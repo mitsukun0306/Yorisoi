@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
 import { parsePaydayRule, paydayForWorkMonth, paydayOf, type PaydayRule } from './payday.ts';
+import { spendingPlan, type SpendingPlan } from './plan.ts';
 import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
 
 export { isUserCategory, normalizeName };
@@ -70,7 +71,7 @@ export interface MonthSummary {
 interface MoneyData {
   version: 1;
   entries: Record<string, MoneyEntry>;
-  /** 1か月の支出の予算（円）。決めていなければ null */
+  /** 本人が手で決めた、1期間（給料日から次の給料日まで。給料日が未設定なら1か月）に使う予算（円）。null なら収入から自動で出す */
   monthlyBudget: number | null;
   /** 名前で決めるルール */
   rules: Rule[];
@@ -295,6 +296,11 @@ export class MoneyStore {
       .slice(0, 5);
   }
 
+  /** 今日あといくら使えるか（today は端末の日付 YYYY-MM-DD）。 */
+  plan(today: string): SpendingPlan {
+    return spendingPlan({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, manualBudget: this.data.monthlyBudget, today });
+  }
+
   get payday(): PaydayRule | null {
     return this.data.payday;
   }
@@ -389,9 +395,13 @@ export class MoneyStore {
     return { category: e.category, excluded: e.excluded === true, transfer: e.transferAccountId !== undefined };
   }
 
-  /** 同じ日・同じ金額・同じ向き（収入/支出）の記録がすでにあるか。明細を二重に取り込むのを防ぐ目安。 */
+  /**
+   * 同じ金額・同じ向き（収入/支出）の記録が、同じ日にすでにあるか。明細を二重に取り込むのを防ぐ目安。
+   * その場で手入力した記録は、明細の日付と1日ずれることがあるので、前後1日まで同じものの候補と見なす（メモは比べない）。
+   */
   hasSimilar(c: { type: EntryType; amount: number; date: string }): boolean {
-    return Object.values(this.data.entries).some((e) => e.date === c.date && e.amount === c.amount && e.type === c.type);
+    const near = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) <= 86_400_000;
+    return Object.values(this.data.entries).some((e) => e.amount === c.amount && e.type === c.type && (e.date === c.date || (e.source !== 'import' && near(e.date, c.date))));
   }
 
   update(id: string, input: Record<string, unknown>, now = new Date()): MoneyEntry | undefined {
