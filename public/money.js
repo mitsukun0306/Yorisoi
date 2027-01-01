@@ -1,8 +1,4 @@
 // 「お金」タブ（資金管理）：収入・支出の記録、月ごとの集計、予算。
-const DEFAULT_CATEGORIES = {
-  expense: ['食費', '日用品', '交通', '住まい', '水道・光熱', '通信', '医療', '交際', '趣味・娯楽', '衣服', '教育', 'その他'],
-  income: ['給与', '賞与', '副収入', 'その他'],
-};
 const NEW_CATEGORY = '__new__';
 
 const $ = (id) => document.getElementById(id);
@@ -26,8 +22,7 @@ export function initMoney({ api, toast }) {
   const state = { month: today().slice(0, 7), data: null, type: 'expense', editing: null, deleteArmed: null };
 
   function renderCategoryOptions(selected) {
-    const used = state.data?.categories[state.type] ?? [];
-    const names = [...new Set([...DEFAULT_CATEGORIES[state.type], ...used, ...(selected ? [selected] : [])])];
+    const names = [...new Set([...(state.data?.categories[state.type] ?? []), ...(selected ? [selected] : [])])];
     const select = $('entry-category');
     select.replaceChildren(
       ...names.map((n) => new Option(n, n)),
@@ -65,7 +60,8 @@ export function initMoney({ api, toast }) {
     $('entry-amount').value = String(e.amount);
     $('entry-date').value = e.date;
     $('entry-memo').value = e.memo ?? '';
-    $('entry-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('manual').open = true;
+    $('manual').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function renderSummary() {
@@ -140,6 +136,12 @@ export function initMoney({ api, toast }) {
       }
       const li = $('entry-tpl').content.firstElementChild.cloneNode(true);
       li.querySelector('.entry-category').textContent = e.category;
+      if (e.source === 'import') {
+        const tag = document.createElement('span');
+        tag.className = 'entry-source';
+        tag.textContent = '明細';
+        li.querySelector('.entry-category').append(tag);
+      }
       li.querySelector('.entry-memo').textContent = e.memo ?? '';
       const amount = li.querySelector('.entry-amount');
       amount.textContent = `${e.type === 'income' ? '＋' : '−'}${yen(e.amount)}`;
@@ -263,9 +265,107 @@ export function initMoney({ api, toast }) {
   };
   $('budget-clear').onclick = () => saveBudget(null);
 
+  // ---- 明細の読み込み：ファイルを選ぶ → AIが候補を作る → 確かめて記録 ----
+  const imp = { candidates: [], busy: false };
+  const readAsBase64 = (file) => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] ?? '');
+    r.onerror = () => reject(new Error('ファイルを読めませんでした'));
+    r.readAsDataURL(file);
+  });
+
+  function renderImport() {
+    const reviewing = imp.candidates.length > 0;
+    $('import-pick').hidden = !state.canImport || imp.busy || reviewing;
+    $('import-help').hidden = reviewing;
+    $('import-off').hidden = state.canImport;
+    $('import-busy').hidden = !imp.busy;
+    $('import-review').hidden = !reviewing;
+    if (!reviewing) return;
+    const picked = imp.candidates.filter((c) => c.checked);
+    $('import-save').textContent = `選んだ ${picked.length} 件を記録する`;
+    $('import-save').disabled = picked.length === 0 || imp.busy;
+    $('import-list').replaceChildren(...imp.candidates.map((c) => {
+      const li = $('candidate-tpl').content.firstElementChild.cloneNode(true);
+      li.classList.toggle('off', !c.checked);
+      const check = li.querySelector('.candidate-check');
+      check.checked = c.checked;
+      check.onchange = () => { c.checked = check.checked; renderImport(); };
+      li.querySelector('.candidate-memo').textContent = c.memo || c.category;
+      const date = li.querySelector('.candidate-date');
+      const [y, m, d] = c.date.split('-').map(Number);
+      date.textContent = `${y}/${m}/${d}`;
+      if (c.duplicate) {
+        const dup = document.createElement('span');
+        dup.className = 'dup';
+        dup.textContent = '　同じ日・同じ金額の記録があります';
+        date.append(dup);
+      }
+      const amount = li.querySelector('.entry-amount');
+      amount.textContent = `${c.type === 'income' ? '＋' : '−'}${yen(c.amount)}`;
+      if (c.type === 'income') amount.classList.add('plus');
+      const select = li.querySelector('.candidate-category');
+      const names = [...new Set([...(state.data?.categories[c.type] ?? []), c.category])];
+      select.replaceChildren(...names.map((n) => new Option(n, n)));
+      select.value = c.category;
+      select.onchange = () => { c.category = select.value; };
+      return li;
+    }));
+  }
+
+  $('import-file').onchange = async () => {
+    const file = $('import-file').files[0];
+    $('import-file').value = '';
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) return toast('ファイルが大きすぎます（10MBまで）', true);
+    imp.busy = true;
+    $('import-busy-text').textContent = `「${file.name}」をAIが読み取っています。1分ほどかかることがあります。`;
+    renderImport();
+    try {
+      const r = await api('/api/money/import/analyze', {
+        method: 'POST',
+        body: JSON.stringify({ name: file.name, mime: file.type, data: await readAsBase64(file), today: today() }),
+      });
+      // すでに同じ記録がありそうなものは、最初から外しておく（二重に記録しないため）
+      imp.candidates = r.candidates.map((c) => ({ ...c, checked: !c.duplicate }));
+      const parts = [r.note];
+      if (r.dropped) parts.push(`読み取れなかった行が ${r.dropped} 件あります。`);
+      $('import-note').textContent = parts.filter(Boolean).join(' ');
+      if (imp.candidates.length === 0) toast(r.note || 'お金の出入りを読み取れませんでした', true);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      imp.busy = false;
+      renderImport();
+    }
+  };
+  $('import-cancel').onclick = () => { imp.candidates = []; renderImport(); };
+  $('import-save').onclick = async () => {
+    const picked = imp.candidates.filter((c) => c.checked);
+    imp.busy = true;
+    renderImport();
+    $('import-busy').hidden = true;
+    try {
+      const entries = picked.map(({ type, amount, category, date, memo }) => ({ type, amount, category, date, memo }));
+      const { count } = await api('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ entries }) });
+      imp.candidates = [];
+      // 取り込んだ中で一番新しい月を表示する
+      state.month = picked.map((c) => c.date.slice(0, 7)).sort().at(-1);
+      await load();
+      toast(`${count} 件を記録しました`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      imp.busy = false;
+      renderImport();
+    }
+  };
+
   return {
     /** タブを開いたとき：最新を読み込む。入力途中の内容は消さない */
-    async show() {
+    async show(canImport) {
+      state.canImport = Boolean(canImport);
+      renderImport();
       const first = state.data === null;
       await load();
       if (first) resetForm();

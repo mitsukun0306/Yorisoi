@@ -4,6 +4,7 @@ import { extname, join, normalize } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import type { MentionStore } from './core/store.ts';
 import type { Yorisoi } from './core/yorisoi.ts';
+import { AnalyzeError, MAX_FILE_BYTES, type Analyzer } from './money/analyze.ts';
 import { MoneyInputError, isValidMonth, type MoneyStore } from './money/store.ts';
 import type { InAppNotifier } from './notifiers/in-app.ts';
 import type { PushNotifier } from './notifiers/push.ts';
@@ -16,6 +17,8 @@ export interface ServerDeps {
   push?: PushNotifier;
   /** 収入・支出の記録（資金管理）。無ければ「お金」の画面は出さない */
   money?: MoneyStore;
+  /** 明細ファイルをAIで解析する仕組み。無ければ（APIキーが未設定なら）読み込みは使えない */
+  analyze?: Analyzer;
   /** 設定されていれば、すべてのAPIでこの合言葉を求める */
   accessToken?: string;
   /** 有効になっているサービスの名前（画面の表示用） */
@@ -53,11 +56,11 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit = 1_000_000): Promise<Record<string, unknown>> {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 1_000_000) throw new HttpError(413, '大きすぎます');
+    if (raw.length > limit) throw new HttpError(413, '大きすぎます');
   }
   try {
     return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -80,13 +83,14 @@ function authorized(req: IncomingMessage, url: URL, token?: string): boolean {
 export function createAppServer(deps: ServerDeps): Server {
   const { app, store, inApp } = deps;
   let syncing: Promise<unknown> | undefined;
+  let analyzing = false;
 
   const routes = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> => {
     const path = url.pathname;
     const method = req.method ?? 'GET';
 
     if (path === '/api/status' && method === 'GET') {
-      return send(res, 200, { platforms: deps.platforms, push: Boolean(deps.push), money: Boolean(deps.money) });
+      return send(res, 200, { platforms: deps.platforms, push: Boolean(deps.push), money: Boolean(deps.money), moneyImport: Boolean(deps.money && deps.analyze) });
     }
 
     if (path === '/api/push/key' && method === 'GET') {
@@ -180,8 +184,43 @@ export function createAppServer(deps: ServerDeps): Server {
             entries: money.list(month),
             summary: money.summary(month),
             monthlyBudget: money.monthlyBudget,
-            categories: { expense: money.categories('expense'), income: money.categories('income') },
+            categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
           });
+        }
+        if (path === '/api/money/import/analyze' && method === 'POST') {
+          if (!deps.analyze) throw new HttpError(404, '明細の読み込みは、AIのAPIキーを設定すると使えます');
+          // ファイルは base64 で届くので、元の大きさの約1.4倍まで受け付ける
+          const body = await readJson(req, Math.ceil(MAX_FILE_BYTES * 1.4) + 10_000);
+          if (typeof body.name !== 'string' || typeof body.data !== 'string') throw new HttpError(400, 'ファイルが届いていません');
+          // 解析は時間もお金もかかるので、同時には1つだけにする（連打や二重送信で費用が膨らまないように）
+          if (analyzing) throw new HttpError(429, 'いま別の明細を解析中です。終わってからもう一度試してください');
+          analyzing = true;
+          try {
+            const result = await deps.analyze(
+              { name: body.name.slice(0, 200), mime: typeof body.mime === 'string' ? body.mime : '', data: Buffer.from(body.data, 'base64') },
+              {
+                categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
+                today: typeof body.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.today) ? body.today : new Date().toISOString().slice(0, 10),
+              },
+            );
+            return send(res, 200, {
+              note: result.note,
+              dropped: result.dropped,
+              candidates: result.candidates.map((c) => ({ ...c, duplicate: money.hasSimilar(c) })),
+            });
+          } catch (err) {
+            if (err instanceof AnalyzeError) throw new HttpError(err.status, err.message);
+            throw err;
+          } finally {
+            analyzing = false;
+          }
+        }
+        if (path === '/api/money/entries/bulk' && method === 'POST') {
+          const { entries } = await readJson(req);
+          if (!Array.isArray(entries) || entries.length === 0) throw new HttpError(400, '記録するものが選ばれていません');
+          const added = money.addMany(entries as Record<string, unknown>[]);
+          await money.save();
+          return send(res, 201, { count: added.length });
         }
         if (path === '/api/money/entries' && method === 'POST') {
           const entry = money.add(await readJson(req));

@@ -14,6 +14,8 @@ export interface MoneyEntry {
   /** その収入・支出があった日（YYYY-MM-DD）。時刻は持たないので、時差で日付がずれない */
   date: string;
   memo?: string;
+  /** 明細ファイルから取り込んだものには 'import' が入る（手入力には無い） */
+  source?: 'import';
   createdAt: string;
   updatedAt?: string;
 }
@@ -35,6 +37,12 @@ interface MoneyData {
   /** 1か月の支出の予算（円）。決めていなければ null */
   monthlyBudget: number | null;
 }
+
+/** 最初から用意してあるカテゴリ。画面の選択肢と、明細の解析でAIに選ばせる候補に使う。 */
+export const DEFAULT_CATEGORIES: Record<EntryType, string[]> = {
+  expense: ['食費', '日用品', '交通', '住まい', '水道・光熱', '通信', '医療', '交際', '趣味・娯楽', '衣服', '教育', 'サブスク', 'カード引き落とし', '振替', 'その他'],
+  income: ['給与', '賞与', '副収入', '返金', 'その他'],
+};
 
 /** 入力の誤り。画面にそのまま出せる文面を持つ。 */
 export class MoneyInputError extends Error {}
@@ -62,7 +70,7 @@ function parseAmount(v: unknown, what: string): number {
 }
 
 /** 画面から届いた内容を確かめ、保存できる形にそろえる。 */
-export function parseEntryInput(input: Record<string, unknown>): Omit<MoneyEntry, 'id' | 'createdAt' | 'updatedAt'> {
+export function parseEntryInput(input: Record<string, unknown>): Omit<MoneyEntry, 'id' | 'createdAt' | 'updatedAt' | 'source'> {
   if (input.type !== 'income' && input.type !== 'expense') throw new MoneyInputError('収入か支出かを選んでください');
   const amount = parseAmount(input.amount, '金額');
   const category = typeof input.category === 'string' ? input.category.trim() : '';
@@ -115,10 +123,29 @@ export class MoneyStore {
     return entry;
   }
 
+  /** 明細から取り込んだ候補をまとめて記録する。1件でもおかしければ、何も記録しない。 */
+  addMany(inputs: Record<string, unknown>[], now = new Date()): MoneyEntry[] {
+    const parsed = inputs.map((input, i) => {
+      try {
+        return parseEntryInput(input);
+      } catch (err) {
+        throw new MoneyInputError(`${i + 1}件目: ${(err as Error).message}`);
+      }
+    });
+    const entries = parsed.map((p): MoneyEntry => ({ id: randomUUID(), ...p, source: 'import', createdAt: now.toISOString() }));
+    for (const e of entries) this.data.entries[e.id] = e;
+    return entries;
+  }
+
+  /** 同じ日・同じ金額・同じ向き（収入/支出）の記録がすでにあるか。明細を二重に取り込むのを防ぐ目安。 */
+  hasSimilar(c: { type: EntryType; amount: number; date: string }): boolean {
+    return Object.values(this.data.entries).some((e) => e.date === c.date && e.amount === c.amount && e.type === c.type);
+  }
+
   update(id: string, input: Record<string, unknown>, now = new Date()): MoneyEntry | undefined {
     const old = this.data.entries[id];
     if (!old) return undefined;
-    const entry: MoneyEntry = { id, ...parseEntryInput(input), createdAt: old.createdAt, updatedAt: now.toISOString() };
+    const entry: MoneyEntry = { id, ...parseEntryInput(input), ...(old.source ? { source: old.source } : {}), createdAt: old.createdAt, updatedAt: now.toISOString() };
     this.data.entries[id] = entry;
     return entry;
   }
@@ -156,6 +183,11 @@ export class MoneyStore {
     const count = new Map<string, number>();
     for (const e of Object.values(this.data.entries)) if (e.type === type) count.set(e.category, (count.get(e.category) ?? 0) + 1);
     return [...count].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  }
+
+  /** 入力や明細の解析で選べるカテゴリ（最初から用意してあるもの＋これまでに使ったもの）。 */
+  categoryChoices(type: EntryType): string[] {
+    return [...new Set([...DEFAULT_CATEGORIES[type], ...this.categories(type)])];
   }
 
   get monthlyBudget(): number | null {
