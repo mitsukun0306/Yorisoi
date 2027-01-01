@@ -25,7 +25,7 @@ export interface ServerDeps {
   /** 設定されていれば、すべてのAPIでこの合言葉を求める */
   accessToken?: string;
   /**
-   * 「月の余り」の金額だけを外（ITOUCentral）に渡す入口（GET /api/funds）専用の合言葉。
+   * 開発部に回せるお金（収入 − 固定費）の金額だけを外（ITOUCentral）に渡す入口（GET /api/funds）専用の合言葉。
    * 無ければ、その入口は閉じたまま。この合言葉では、ほかのAPI（受信箱・お金の記録）は開けない。
    */
   fundsToken?: string;
@@ -196,6 +196,7 @@ export function createAppServer(deps: ServerDeps): Server {
         if (path === '/api/money' && method === 'GET') {
           const month = url.searchParams.get('month') ?? '';
           if (!isValidMonth(month)) throw new HttpError(400, '月の指定が正しくありません');
+          const today = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('today') ?? '') ? url.searchParams.get('today')! : new Date().toISOString().slice(0, 10);
           return send(res, 200, {
             month,
             entries: money.list(month),
@@ -208,7 +209,10 @@ export function createAppServer(deps: ServerDeps): Server {
             withholdings: money.withholdings,
             payday: money.payday,
             // 日付は端末の時刻で決める（サーバーの時刻だと、時差で前の日になることがある）
-            plan: money.plan(/^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('today') ?? '') ? url.searchParams.get('today')! : new Date().toISOString().slice(0, 10)),
+            plan: money.plan(today),
+            // ITOUCentral に渡している「収入 − 固定費」と、その内訳（内訳はこの画面だけ。外には金額と期間しか渡さない）
+            surplus: money.surplusDetail(today),
+            surplusShared: Boolean(deps.fundsToken),
             categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
           });
         }
@@ -384,7 +388,7 @@ export function createAppServer(deps: ServerDeps): Server {
       if (url.pathname === '/healthz') return send(res, 200, { ok: true });
       if (!url.pathname.startsWith('/api/')) return await serveStatic(res, url);
       if (url.pathname === '/api/funds') {
-        // 外（ITOUCentral）に渡すのは、余りの金額と期間だけ。収入・支出の内訳や明細は返さない。
+        // 外（ITOUCentral）に渡すのは、収入 − 固定費 の金額と期間だけ。収入・支出の内訳や明細は返さない。
         // 専用の合言葉だけを受け付ける（アプリの合言葉とは別。設定が無ければ入口ごと閉じる）
         if (!deps.fundsToken || !deps.money) throw new HttpError(404, '見つかりません');
         if (req.method !== 'GET') throw new HttpError(405, 'GET だけ使えます');
