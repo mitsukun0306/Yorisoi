@@ -71,6 +71,9 @@ export function initMoney({ api, toast }) {
     const bal = $('sum-balance');
     bal.textContent = `${summary.balance < 0 ? '−' : ''}${yen(summary.balance)}`;
     bal.className = summary.balance < 0 ? 'minus' : '';
+    const ex = $('sum-excluded');
+    ex.hidden = !summary.excludedIncome;
+    ex.textContent = `このほかに、収入に数えない入金（仕送りなど）が ${yen(summary.excludedIncome)} あります。`;
 
     const bar = $('budget-bar');
     $('budget-edit').textContent = monthlyBudget === null ? '予算を決める' : '変える';
@@ -145,7 +148,13 @@ export function initMoney({ api, toast }) {
       li.querySelector('.entry-memo').textContent = e.memo ?? '';
       const amount = li.querySelector('.entry-amount');
       amount.textContent = `${e.type === 'income' ? '＋' : '−'}${yen(e.amount)}`;
-      if (e.type === 'income') amount.classList.add('plus');
+      if (e.type === 'income') amount.classList.add(e.excluded ? 'excluded' : 'plus');
+      if (e.excluded) {
+        const tag = document.createElement('span');
+        tag.className = 'entry-source';
+        tag.textContent = '収入に数えない';
+        li.querySelector('.entry-category').append(tag);
+      }
       li.querySelector('.edit').onclick = () => startEdit(e);
       const del = li.querySelector('.delete');
       // 削除は元に戻せないので、2回押して初めて実行する
@@ -178,7 +187,79 @@ export function initMoney({ api, toast }) {
     renderSummary();
     renderBreakdown();
     renderEntries();
+    renderRules();
   }
+
+  // ---- 収入に数えない振込元のルールと、今の記録への反映 ----
+  const reapply = { armed: false, timer: null };
+  function renderRules() {
+    const rules = state.data.rules ?? [];
+    $('rules-count').textContent = rules.length ? `（${rules.length}件）` : '';
+    $('rules-list').replaceChildren(...rules.map((r) => {
+      const li = document.createElement('li');
+      const text = document.createElement('span');
+      text.className = 'rule-text';
+      text.textContent = r.keywords.join('、');
+      const cat = document.createElement('span');
+      cat.className = 'rule-category';
+      cat.textContent = `カテゴリ: ${r.category}`;
+      text.append(cat);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ghost small';
+      del.textContent = '削除';
+      del.onclick = async () => {
+        try {
+          await api(`/api/money/rules/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+          await load();
+          toast('ルールを削除しました。「今の記録を更新する」で記録にも反映できます');
+        } catch (err) {
+          toast(err.message, true);
+        }
+      };
+      li.append(text, del);
+      return li;
+    }));
+    const btn = $('reapply-btn');
+    btn.classList.toggle('danger', reapply.armed);
+    if (!reapply.armed) btn.textContent = '今の記録を更新する';
+  }
+  $('rule-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const keywords = $('rule-keywords').value.split(/[、,，\n]/).map((k) => k.trim()).filter(Boolean);
+    try {
+      await api('/api/money/rules', { method: 'POST', body: JSON.stringify({ keywords, category: $('rule-category').value }) });
+      $('rule-keywords').value = '';
+      await load();
+      toast('登録しました。これからの記録に使われます。今ある記録には「今の記録を更新する」で反映できます');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  // 1回目は何件変わるかを調べて見せ、2回目で実行する
+  $('reapply-btn').onclick = async () => {
+    const btn = $('reapply-btn');
+    clearTimeout(reapply.timer);
+    try {
+      if (!reapply.armed) {
+        const r = await api('/api/money/reapply', { method: 'POST', body: JSON.stringify({ dryRun: true }) });
+        if (r.changed === 0) return toast('今の記録は、すでにルールどおりです（変わるものはありません）');
+        reapply.armed = true;
+        btn.textContent = `${r.changed} 件が変わります。もう一度押すと実行`;
+        btn.classList.add('danger');
+        reapply.timer = setTimeout(() => { reapply.armed = false; renderRules(); }, 8000);
+        return;
+      }
+      reapply.armed = false;
+      const r = await api('/api/money/reapply', { method: 'POST', body: '{}' });
+      await load();
+      toast(`${r.changed} 件を更新しました${r.keptManual ? `（手で直してあった ${r.keptManual} 件のカテゴリはそのままです）` : ''}`);
+    } catch (err) {
+      reapply.armed = false;
+      renderRules();
+      toast(err.message, true);
+    }
+  };
 
   async function load() {
     state.data = await api(`/api/money?month=${state.month}`);
@@ -295,6 +376,7 @@ export function initMoney({ api, toast }) {
       const date = li.querySelector('.candidate-date');
       const [y, m, d] = c.date.split('-').map(Number);
       date.textContent = `${y}/${m}/${d}`;
+      if (c.excluded) date.append('　収入に数えない');
       if (c.duplicate) {
         const dup = document.createElement('span');
         dup.className = 'dup';

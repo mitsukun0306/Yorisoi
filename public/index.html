@@ -67,6 +67,7 @@
           <div><dt>支出</dt><dd id="sum-expense"></dd></div>
           <div><dt>収支</dt><dd id="sum-balance"></dd></div>
         </dl>
+        <p id="sum-excluded" class="excluded-line" hidden></p>
         <div class="budget">
           <div class="budget-head">
             <span id="budget-text"></span>
@@ -132,6 +133,27 @@
           <button type="submit" id="entry-submit" class="primary">記録する</button>
         </div>
       </form>
+      </details>
+
+      <details id="rules-card" class="card manual">
+        <summary>収入に数えない振込元 <span id="rules-count" class="rules-count"></span></summary>
+        <p class="help">仕送りなど、月の収入に数えたくない入金の振込元を登録します。明細のメモ（摘要）に名前が含まれる入金が対象です。半角カナや空白の有無の違いは同じものとして扱います。</p>
+        <ul id="rules-list" class="rules"></ul>
+        <form id="rule-form" class="entry-form">
+          <label>振込元の名前（漢字とカナなど、複数あれば「、」で区切る）
+            <input id="rule-keywords" type="text" maxlength="200" autocomplete="off" required>
+          </label>
+          <label>付けるカテゴリ
+            <input id="rule-category" type="text" maxlength="30" autocomplete="off" value="仕送り" required>
+          </label>
+          <div class="reply-actions">
+            <button type="submit" class="primary">登録する</button>
+          </div>
+        </form>
+        <div class="reapply">
+          <p class="help">登録や削除をしたあとは、下のボタンで今ある記録にも反映できます。手で直したカテゴリは変えません。</p>
+          <button type="button" id="reapply-btn" class="ghost">今の記録を更新する</button>
+        </div>
       </details>
 
       <div id="breakdown-card" class="card" hidden>

@@ -184,6 +184,7 @@ export function createAppServer(deps: ServerDeps): Server {
             entries: money.list(month),
             summary: money.summary(month),
             monthlyBudget: money.monthlyBudget,
+            rules: money.rules,
             categories: { expense: money.categoryChoices('expense'), income: money.categoryChoices('income') },
           });
         }
@@ -206,7 +207,11 @@ export function createAppServer(deps: ServerDeps): Server {
             return send(res, 200, {
               note: result.note,
               dropped: result.dropped,
-              candidates: result.candidates.map((c) => ({ ...c, duplicate: money.hasSimilar(c) })),
+              candidates: result.candidates.map((c) => {
+                // 「収入に数えない」ルールに当てはまるものは、候補の段階でカテゴリを合わせて印を付ける
+                const rule = money.matchRule(c);
+                return { ...c, ...(rule ? { category: rule.category, excluded: true } : {}), duplicate: money.hasSimilar(c) };
+              }),
             });
           } catch (err) {
             if (err instanceof AnalyzeError) throw new HttpError(err.status, err.message);
@@ -226,6 +231,24 @@ export function createAppServer(deps: ServerDeps): Server {
           const entry = money.add(await readJson(req));
           await money.save();
           return send(res, 201, { entry });
+        }
+        if (path === '/api/money/rules' && method === 'POST') {
+          const rule = money.addRule(await readJson(req));
+          await money.save();
+          return send(res, 201, { rule });
+        }
+        const ruleId = path.match(/^\/api\/money\/rules\/([^/]+)$/);
+        if (ruleId && method === 'DELETE') {
+          if (!money.removeRule(decodeURIComponent(ruleId[1]))) throw new HttpError(404, 'ルールが見つかりません');
+          await money.save();
+          return send(res, 200, { ok: true });
+        }
+        if (path === '/api/money/reapply' && method === 'POST') {
+          // dryRun: true なら、何件変わるかを数えるだけ（書き換えない）
+          const { dryRun } = await readJson(req);
+          const result = money.reapplyRules(dryRun === true);
+          if (dryRun !== true && result.changed > 0) await money.save();
+          return send(res, 200, result);
         }
         if (path === '/api/money/budget' && method === 'PUT') {
           const { amount } = await readJson(req);

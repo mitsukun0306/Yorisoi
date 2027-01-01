@@ -303,3 +303,40 @@ test('アプリ: 明細の解析は、キーが無ければ使えず、同時に
   assert.match((await failed.json()).error, /上限/);
   assert.equal((await post(`${s.base}/api/money/import/analyze`, { name: 'a.csv' }, auth)).status, 400);
 });
+
+test('アプリ: 収入に数えないルールの登録 → 今の記録を更新 → 削除', async (t) => {
+  const s = await start(undefined, async () => ({
+    note: '',
+    dropped: 0,
+    candidates: [{ type: 'income', amount: 30000, category: 'その他', date: '2026-12-15', memo: 'ﾌﾘｺﾐ ｽｽﾞｷ ﾊﾅｺ' }],
+  }));
+  t.after(s.close);
+  const send = (method: string, path: string, body?: unknown) =>
+    fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  await send('POST', '/api/money/entries', { type: 'income', amount: 30000, category: 'その他', date: '2026-12-01', memo: '振込 スズキ ハナコ' });
+
+  assert.equal((await send('POST', '/api/money/rules', { keywords: ['ス'] })).status, 400);
+  const created = await send('POST', '/api/money/rules', { keywords: ['鈴木花子', 'スズキハナコ'] });
+  assert.equal(created.status, 201);
+  const { rule } = await created.json();
+
+  // 登録しただけでは、今ある記録は変わらない
+  let month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  assert.equal(month.rules.length, 1);
+  assert.equal(month.summary.income, 30000);
+  assert.deepEqual(await (await send('POST', '/api/money/reapply', { dryRun: true })).json(), { changed: 1, keptManual: 0 });
+  assert.equal((await (await fetch(`${s.base}/api/money?month=2026-12`)).json()).summary.income, 30000);
+
+  assert.deepEqual(await (await send('POST', '/api/money/reapply', {})).json(), { changed: 1, keptManual: 0 });
+  month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  assert.deepEqual([month.summary.income, month.summary.excludedIncome], [0, 30000]);
+  assert.equal(month.entries[0].category, '仕送り');
+
+  // 明細の候補にも、最初から印とカテゴリが付く
+  const analyzed = await (await send('POST', '/api/money/import/analyze', { name: 'a.csv', data: 'YQ==' })).json();
+  assert.equal(analyzed.candidates[0].excluded, true);
+  assert.equal(analyzed.candidates[0].category, '仕送り');
+
+  assert.equal((await send('DELETE', `/api/money/rules/${rule.id}`)).status, 200);
+  assert.equal((await send('DELETE', `/api/money/rules/${rule.id}`)).status, 404);
+});
