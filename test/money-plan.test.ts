@@ -101,3 +101,16 @@ test('予算: 固定費は先に取り置き、残りを残り日数で割る。
   // 期間の最後の日は、残りをそのまま使える
   assert.equal(store.plan('2026-11-30').daysLeft, 1);
 });
+
+test('予算: その場で手入力した支出は、あとで読み込む明細の同じ支出（同じ金額、前後1日、メモは違ってよい）を二重の候補として見つける', async () => {
+  const store = new MoneyStore(await tempFile('money.json'));
+  store.add({ type: 'expense', amount: 1200, category: '食費', date: '2026-11-10', memo: '昼ごはん' });
+  assert.equal(store.hasSimilar({ type: 'expense', amount: 1200, date: '2026-11-10' }), true);
+  assert.equal(store.hasSimilar({ type: 'expense', amount: 1200, date: '2026-11-11' }), true); // 明細の日付が1日ずれていても候補にする
+  assert.equal(store.hasSimilar({ type: 'expense', amount: 1200, date: '2026-11-12' }), false);
+  assert.equal(store.hasSimilar({ type: 'expense', amount: 1201, date: '2026-11-10' }), false);
+  // 明細どうしは、同じ日だけを候補にする（毎日同じ額の買い物を外しすぎないため）
+  store.addMany([row('expense', 500, '食費', '2026-11-10')]);
+  assert.equal(store.hasSimilar({ type: 'expense', amount: 500, date: '2026-11-10' }), true);
+  assert.equal(store.hasSimilar({ type: 'expense', amount: 500, date: '2026-11-11' }), false);
+});

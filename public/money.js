@@ -750,7 +750,7 @@ export function initMoney({ api, toast: showToast }) {
       if (c.duplicate) {
         const dup = document.createElement('span');
         dup.className = 'dup';
-        dup.textContent = '　同じ日・同じ金額の記録があります';
+        dup.textContent = '　同じ金額の記録がすでにあります（同じ日か、手入力の前後1日）。別の支出なら、チェックを入れてください';
         date.append(dup);
       }
       const amount = li.querySelector('.entry-amount');
