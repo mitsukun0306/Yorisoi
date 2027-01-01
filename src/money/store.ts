@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { deriveOne, isUserCategory, linkTransfers, normalizeName, TRANSFER_CATEGORY, type Account, type Rule, type TransferIssue } from './derive.ts';
 
-import { lastClosedSurplus, surplusDetail, type Surplus, type SurplusDetail } from './surplus.ts';
+import { DEFAULT_SURPLUS_START, currentSurplus, surplusDetail, type Surplus, type SurplusDetail } from './surplus.ts';
 import { parsePaydayRule, paydayForWorkMonth, paydayOf, type PaydayRule } from './payday.ts';
 import { spendingPlan, type SpendingPlan } from './plan.ts';
 import { linkPayslips, parsePayslipInput, parseWithholdingInput, PayrollInputError, type Payslip, type PayslipIssue, type Withholding } from './payroll.ts';
@@ -74,6 +74,10 @@ interface MoneyData {
   entries: Record<string, MoneyEntry>;
   /** 本人が手で決めた、1期間（給料日から次の給料日まで。給料日が未設定なら1か月）に使う予算（円）。null なら収入から自動で出す */
   monthlyBudget: number | null;
+  /** 「開発部に回せるお金」で、生活費の1日平均を出すのに使う記録の起点の月（YYYY-MM）。これより前の支出は参考にしない */
+  surplusStart?: string;
+  /** 本人が決めた、1期間の生活費の予想（円）。無ければ平均から自動で出す */
+  livingEstimate?: number;
   /** 名前で決めるルール */
   rules: Rule[];
   /** 自分の口座 */
@@ -215,6 +219,8 @@ export class MoneyStore {
         version: 1,
         entries: raw.entries ?? {},
         monthlyBudget: raw.monthlyBudget ?? null,
+        ...(raw.surplusStart && isValidMonth(raw.surplusStart) ? { surplusStart: raw.surplusStart } : {}),
+        ...(typeof raw.livingEstimate === 'number' ? { livingEstimate: raw.livingEstimate } : {}),
         // 以前のルールは「入金を収入に数えない」だけだったので、その意味で読み込む
         rules: (raw.rules ?? []).map((r) => ({ ...r, applies: r.applies ?? 'income', exclude: r.exclude ?? true })),
         accounts: raw.accounts ?? [],
@@ -302,14 +308,39 @@ export class MoneyStore {
     return spendingPlan({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, manualBudget: this.data.monthlyBudget, today });
   }
 
-  /** 開発部に回せるお金（直前に終わった期間の 収入 − 固定費 − 生活費）。外に渡すのはこの数字と期間だけ。 */
+  private surplusInput(today: string) {
+    return { entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, manualBudget: this.data.monthlyBudget, today, startMonth: this.surplusStart, manualLiving: this.livingEstimate };
+  }
+
+  /** 開発部に回せるお金（期間の終わりまでに使える残り − これからの生活費の予想）。外に渡すのはこの数字と期間だけ。 */
   surplus(today: string): Surplus {
-    return lastClosedSurplus({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, today });
+    return currentSurplus(this.surplusInput(today));
   }
 
   /** その内訳。本人がアプリの画面で確かめるためのもので、外には渡さない。 */
   surplusDetail(today: string): SurplusDetail {
-    return surplusDetail({ entries: Object.values(this.data.entries), payslips: this.data.payslips, payday: this.data.payday, today });
+    return surplusDetail(this.surplusInput(today));
+  }
+
+  /** 生活費の1日平均を出すのに使う記録の、起点の月（YYYY-MM） */
+  get surplusStart(): string {
+    return this.data.surplusStart ?? DEFAULT_SURPLUS_START;
+  }
+
+  setSurplusStart(month: unknown): void {
+    if (typeof month !== 'string' || !isValidMonth(month)) throw new MoneyInputError('平均を出し始める月を選んでください');
+    this.data.surplusStart = month;
+  }
+
+  /** 本人が決めた、1期間の生活費の予想（円）。決めていなければ null */
+  get livingEstimate(): number | null {
+    return this.data.livingEstimate ?? null;
+  }
+
+  /** null で、平均からの自動の予想に戻す。 */
+  setLivingEstimate(v: unknown): void {
+    if (v === null) delete this.data.livingEstimate;
+    else this.data.livingEstimate = parseAmount(v, '生活費の予想');
   }
 
   get payday(): PaydayRule | null {

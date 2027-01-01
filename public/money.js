@@ -121,30 +121,35 @@ export function initMoney({ api, toast: showToast }) {
     $('plan-fresh').textContent = `期間: ${period}。${p.lastExpenseDate ? `支出は ${md(p.lastExpenseDate)} の分まで記録されています。それより後に使ったお金は、明細を読み込むか手で記録するまで、ここに反映されません。` : '支出の記録がまだありません。'}固定費は「住まい・水道光熱・通信・サブスク」で、過去3期間の一番多い額を見込んでいます。`;
   }
 
-  /** ITOUCentral に渡している金額（直前に終わった期間の 収入 − 固定費 − 生活費）と、その内訳 */
+  /** ITOUCentral に渡している金額（期間の終わりまでに使える残り − これからの生活費の予想）と、その内訳 */
   function renderSurplus() {
     const s = state.data.surplus;
     const card = $('surplus-card');
     if (!s) { card.hidden = true; return; }
     card.hidden = false;
     const signed = (n) => `${n < 0 ? '−' : ''}${yen(n)}`;
-    const rows = (id, list, strongLast) => $(id).replaceChildren(...list.flatMap(([name, amount], i) => {
+    $('surplus-amount').textContent = s.amount === null ? '　まだ出せません' : `　${signed(s.amount)}`;
+    const shared = state.data.surplusShared ? 'ITOUCentral の料金提案には、この金額と期間だけを渡しています（内訳は渡しません）。' : '';
+    $('surplus-note').textContent = `${md(s.from)}〜${md(s.to)} の、上の「期間の終わりまでに使える残り」から、これからの生活費の予想を引いた額です。前の期間の赤字や黒字は持ち越しません。${shared}${s.amount === null ? `${s.reason}。` : s.amount < 0 ? 'マイナスなので、ITOUCentral では 0 円として扱われます。' : ''}`;
+    const aheadName = s.livingSource === 'manual' ? `これからの生活費の予想（自分で決めた額 − 使った ${yen(s.livingSpent)}）` : `これからの生活費の予想（残り${s.daysToEstimate}日 × 1日 ${yen(s.daily ?? 0)}）`;
+    const list = [];
+    if (s.periodLeft !== null) list.push(['期間の終わりまでに使える残り', s.periodLeft]);
+    if (s.livingAhead !== null) list.push([aheadName, -s.livingAhead]);
+    if (s.amount !== null) list.push(['開発部に回せるお金', s.amount]);
+    $('surplus-rows').replaceChildren(...list.flatMap(([name, amount], i) => {
       const dt = document.createElement('dt');
       dt.textContent = name;
       const dd = document.createElement('dd');
       dd.textContent = signed(amount);
-      if (strongLast && i === list.length - 1) { dt.className = 'strong'; dd.className = 'strong'; }
+      if (s.amount !== null && i === list.length - 1) { dt.className = 'strong'; dd.className = 'strong'; }
       return [dt, dd];
     }));
-    $('surplus-amount').textContent = s.amount === null ? '　まだ出せません' : `　${signed(s.amount)}`;
-    const shared = state.data.surplusShared ? 'ITOUCentral の料金提案には、この金額と期間だけを渡しています（内訳は渡しません）。' : '';
-    $('surplus-note').textContent = `${md(s.from)}〜${md(s.to)}（直前に終わった期間）の、収入 − 固定費 − 生活費です。${shared}${s.amount === null ? `${s.reason}。` : s.amount < 0 ? '赤字なので、ITOUCentral では 0 円として扱われます。' : ''}`;
-    rows('surplus-rows', [['収入（賞与と、収入に数えないものは除く）', s.income], ['固定費', -s.fixed], ['生活費（固定費以外の支出）', -s.living], ['余り', s.income - s.fixed - s.living]], true);
-    $('surplus-cats-title').textContent = s.byCategory.length ? '支出の内訳（カテゴリ別）' : '';
-    rows('surplus-cats', s.byCategory.map((c) => [c.category, -c.amount]), false);
-    $('surplus-largest-title').textContent = s.largest.length ? '金額の大きい支出' : '';
-    rows('surplus-largest', s.largest.map((e) => [`${md(e.date)} ${e.category}${e.memo ? `　${e.memo}` : ''}`, -e.amount]), false);
-    $('surplus-help').textContent = `${s.issues ? `この期間に「確認が必要な取引」が ${s.issues} 件あります。先に確かめると、数字が変わることがあります。` : ''}生活費ではないもの（開発部への支払い、貯金や投資、カードの利用と引き落としの二重の記録など）が支出に入っていると、その分だけ余りが少なく出ます。「名前で決めるルール」で合計に数えないようにするか、自分の口座として登録すると、ここから外せます。`;
+    const basis = s.daily === null
+      ? `1日あたりの平均は、${md(s.sampleFrom)} からの支出の記録が7日分たまると出せます（いまは${s.sampleDays}日分）。`
+      : `1日あたりの平均 ${yen(s.daily)} は、${md(s.sampleFrom)}〜${md(s.sampleTo)} の${s.sampleDays}日間に使った生活費（固定費以外の支出）から出しています。それより前の支出は使っていません。`;
+    $('surplus-help').textContent = `${basis}年末のように出費が多い時期だけの記録だと、予想は高めに出ます。合わないときは、下で自分で決められます。`;
+    if (document.activeElement !== $('living-input')) $('living-input').value = state.data.livingEstimate ?? '';
+    if (document.activeElement !== $('surplus-start-input')) $('surplus-start-input').value = s.startMonth;
   }
 
   function renderSummary() {
@@ -681,6 +686,34 @@ export function initMoney({ api, toast: showToast }) {
       toast(err.message, true);
     } finally {
       btn.disabled = false;
+    }
+  };
+
+  async function saveLiving(amount) {
+    try {
+      await api('/api/money/living-estimate', { method: 'PUT', body: JSON.stringify({ amount }) });
+      await load();
+      toast(amount === null ? '生活費の予想を自動の計算に戻しました' : `生活費の予想を ${yen(amount)} にしました`);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+  $('living-form').onsubmit = (ev) => {
+    ev.preventDefault();
+    const amount = Number($('living-input').value.normalize('NFKC').replace(/[,，円¥\s]/g, ''));
+    if (!Number.isInteger(amount) || amount < 0 || $('living-input').value.trim() === '') return toast('金額を数字で入力してください', true);
+    saveLiving(amount);
+  };
+  $('living-clear').onclick = () => saveLiving(null);
+
+  $('surplus-start-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('/api/money/surplus-start', { method: 'PUT', body: JSON.stringify({ month: $('surplus-start-input').value }) });
+      await load();
+      toast('平均を出し始める月を変えました');
+    } catch (err) {
+      toast(err.message, true);
     }
   };
 
