@@ -24,7 +24,7 @@ const mention = (id: string, text: string): Mention => ({
   replyRef: {},
 });
 
-async function start(accessToken?: string, analyze?: Analyzer, recategorize?: Recategorizer) {
+async function start(accessToken?: string, analyze?: Analyzer, recategorize?: Recategorizer, fundsToken?: string) {
   const store = new MentionStore(await tempFile());
   const adapter = new MockAdapter([mention('1.0', 'レビューお願いします')], 'slack');
   const inApp = new InAppNotifier();
@@ -45,13 +45,15 @@ async function start(accessToken?: string, analyze?: Analyzer, recategorize?: Re
     analyze,
     recategorize,
     accessToken,
+    fundsToken,
+    today: () => '2026-12-15',
     platforms: ['slack'],
     publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); });
-  return { base, adapter, store, inApp, push, pushCalls, close };
+  return { base, adapter, store, inApp, push, pushCalls, money, close };
 }
 
 const post = (url: string, body: unknown = {}, headers: Record<string, string> = {}) =>
@@ -474,4 +476,44 @@ test('アプリ: 支給日が書かれていない給与明細は、候補とし
   const m = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
   assert.equal(m.payslips[0].entryId, m.entries[0].id);
   assert.equal(m.payslips[0].issueDate, undefined); // 参考の項目は保存しない
+});
+
+test('アプリ: 月の余りを渡す入口は、専用の合言葉だけで開き、金額と期間だけを返す', async (t) => {
+  const s = await start('app-secret-token', undefined, undefined, 'funds-secret-token');
+  t.after(s.close);
+  const get = (token?: string, path = '/api/funds') => fetch(`${s.base}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  // 合言葉なし・アプリの合言葉・URLに載せた合言葉では開かない
+  assert.equal((await get()).status, 401);
+  assert.equal((await get('app-secret-token')).status, 401);
+  assert.equal((await get(undefined, '/api/funds?token=funds-secret-token')).status, 401);
+  // 専用の合言葉では、ほかのAPIは開かない
+  assert.equal((await get('funds-secret-token', '/api/money?month=2026-12')).status, 401);
+  assert.equal((await get('funds-secret-token', '/api/mentions')).status, 401);
+  assert.equal((await post(`${s.base}/api/funds`, {}, { Authorization: 'Bearer funds-secret-token' })).status, 405);
+
+  // 記録が無いうちは、数字を作らない
+  let body = await (await get('funds-secret-token')).json();
+  assert.equal(body.amount, null);
+  assert.equal(typeof body.reason, 'string');
+
+  // 今日は 2026-12-15 として、直前の期間（11月）と今月の記録を入れる（金額はすべて架空）
+  const month = (n: number) => (n === 0 ? '2026-12' : '2026-11');
+  s.money.addMany([
+    { type: 'income', amount: 200000, category: '給与', date: `${month(-1)}-10`, memo: 'サンプル' },
+    { type: 'expense', amount: 60000, category: '住まい', date: `${month(-1)}-12`, memo: 'サンプル' },
+    { type: 'expense', amount: 90000, category: '食費', date: `${month(-1)}-20`, memo: 'サンプル' },
+    { type: 'expense', amount: 1000, category: '食費', date: `${month(0)}-01`, memo: 'サンプル' },
+  ]);
+  const res = await get('funds-secret-token');
+  body = await res.json();
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(Object.keys(body).sort(), ['amount', 'from', 'to']);
+  assert.equal(body.amount, 50000);
+  assert.equal(body.from, `${month(-1)}-01`);
+});
+
+test('アプリ: 専用の合言葉を設定していなければ、月の余りを渡す入口は無い', async (t) => {
+  const s = await start('app-secret-token');
+  t.after(s.close);
+  assert.equal((await fetch(`${s.base}/api/funds`, { headers: { Authorization: 'Bearer app-secret-token' } })).status, 404);
 });
