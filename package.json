@@ -20,6 +20,7 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
     "playwright-core": "1.65.0"
   }
 }

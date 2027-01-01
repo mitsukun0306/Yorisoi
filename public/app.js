@@ -221,6 +221,7 @@ async function load() {
   state.mentions = mentions;
   state.platforms = status.platforms;
   state.push = Boolean(status.push);
+  state.moneyImport = Boolean(status.moneyImport);
   setupScreens(Boolean(status.money));
   const notice = $('notice');
   notice.hidden = status.platforms.length > 0;
@@ -328,7 +329,7 @@ function setupNotifications() {
 const money = initMoney({ api, toast });
 const SCREENS = {
   inbox: {},
-  money: { onShow: () => money.show() },
+  money: { onShow: () => money.show(state.moneyImport) },
 };
 function showScreen(name) {
   if (!SCREENS[name] || SCREENS[name].disabled) name = 'inbox';

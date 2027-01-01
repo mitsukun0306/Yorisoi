@@ -7,6 +7,7 @@ import { MentionStore } from '../src/core/store.ts';
 import { Yorisoi } from '../src/core/yorisoi.ts';
 import { DEFAULT_AUTO_REPLY } from '../src/core/rules.ts';
 import type { Mention } from '../src/core/types.ts';
+import { AnalyzeError, type Analyzer, type StatementFile } from '../src/money/analyze.ts';
 import { MoneyStore } from '../src/money/store.ts';
 import { InAppNotifier } from '../src/notifiers/in-app.ts';
 import { PushNotifier } from '../src/notifiers/push.ts';
@@ -23,7 +24,7 @@ const mention = (id: string, text: string): Mention => ({
   replyRef: {},
 });
 
-async function start(accessToken?: string) {
+async function start(accessToken?: string, analyze?: Analyzer) {
   const store = new MentionStore(await tempFile());
   const adapter = new MockAdapter([mention('1.0', 'レビューお願いします')], 'slack');
   const inApp = new InAppNotifier();
@@ -41,6 +42,7 @@ async function start(accessToken?: string) {
     inApp,
     push,
     money,
+    analyze,
     accessToken,
     platforms: ['slack'],
     publicDir: fileURLToPath(new URL('../public/', import.meta.url)),
@@ -229,4 +231,75 @@ test('アプリ: お金のおかしな入力は理由つきで断る。合言葉
   assert.equal((await fetch(`${s.base}/api/money?month=2026-13`, { headers: auth })).status, 400);
   assert.equal((await fetch(`${s.base}/api/money?month=2026-12`)).status, 401);
   assert.equal((await post(`${s.base}/api/money/entries`, { type: 'expense', amount: 1, category: '食費', date: '2026-12-31' })).status, 401);
+});
+
+test('アプリ: 明細を解析して候補を返し、選んだものをまとめて記録する', async (t) => {
+  const seen: StatementFile[] = [];
+  const s = await start(undefined, async (file, ctx) => {
+    seen.push(file);
+    assert.ok(ctx.categories.expense.includes('食費'));
+    assert.equal(ctx.today, '2027-01-01');
+    return {
+      note: 'サンプルカードの12月分です。',
+      dropped: 1,
+      candidates: [
+        { type: 'expense', amount: 1200, category: '食費', date: '2026-12-31', memo: 'そば屋' },
+        { type: 'expense', amount: 980, category: '通信', date: '2026-12-20', memo: '動画配信' },
+      ],
+    };
+  });
+  t.after(s.close);
+  assert.equal((await (await fetch(`${s.base}/api/status`)).json()).moneyImport, true);
+  // すでに同じ日・同じ金額の記録があるものは、二重の疑いとして印を付ける
+  await post(`${s.base}/api/money/entries`, { type: 'expense', amount: 1200, category: '食費', date: '2026-12-31' });
+
+  const res = await post(`${s.base}/api/money/import/analyze`, { name: 'card.csv', mime: 'text/csv', data: Buffer.from('日付,金額').toString('base64'), today: '2027-01-01' });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(seen[0].data.toString(), '日付,金額');
+  assert.deepEqual(body.candidates.map((c: { duplicate: boolean }) => c.duplicate), [true, false]);
+  assert.equal(body.dropped, 1);
+  // 解析しただけでは記録は増えない
+  assert.equal((await (await fetch(`${s.base}/api/money?month=2026-12`)).json()).entries.length, 1);
+
+  const saved = await post(`${s.base}/api/money/entries/bulk`, { entries: [body.candidates[1]] });
+  assert.equal(saved.status, 201);
+  const month = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  assert.equal(month.entries.length, 2);
+  assert.equal(month.entries.find((e: { memo?: string }) => e.memo === '動画配信').source, 'import');
+
+  // 1件でもおかしければ、何も記録しない
+  const bad = await post(`${s.base}/api/money/entries/bulk`, { entries: [body.candidates[1], { ...body.candidates[1], amount: 0 }] });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /2件目/);
+  assert.equal((await (await fetch(`${s.base}/api/money?month=2026-12`)).json()).entries.length, 2);
+});
+
+test('アプリ: 明細の解析は、キーが無ければ使えず、同時には1つだけ、失敗は理由つきで返す', async (t) => {
+  const off = await start();
+  t.after(off.close);
+  assert.equal((await (await fetch(`${off.base}/api/status`)).json()).moneyImport, false);
+  assert.equal((await post(`${off.base}/api/money/import/analyze`, { name: 'a.csv', data: 'YQ==' })).status, 404);
+
+  let release = () => {};
+  let fail = false;
+  const s = await start('secret-token', async () => {
+    if (fail) throw new AnalyzeError('AIの利用量の上限に当たりました', 502);
+    await new Promise<void>((r) => (release = r));
+    return { note: '', dropped: 0, candidates: [] };
+  });
+  t.after(s.close);
+  const auth = { Authorization: 'Bearer secret-token' };
+  assert.equal((await post(`${s.base}/api/money/import/analyze`, { name: 'a.csv', data: 'YQ==' })).status, 401);
+  const first = post(`${s.base}/api/money/import/analyze`, { name: 'a.csv', data: 'YQ==' }, auth);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await post(`${s.base}/api/money/import/analyze`, { name: 'a.csv', data: 'YQ==' }, auth)).status, 429);
+  release();
+  assert.equal((await first).status, 200);
+
+  fail = true;
+  const failed = await post(`${s.base}/api/money/import/analyze`, { name: 'a.csv', data: 'YQ==' }, auth);
+  assert.equal(failed.status, 502);
+  assert.match((await failed.json()).error, /上限/);
+  assert.equal((await post(`${s.base}/api/money/import/analyze`, { name: 'a.csv' }, auth)).status, 400);
 });

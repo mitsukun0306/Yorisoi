@@ -84,7 +84,29 @@
         </div>
       </div>
 
-      <form id="entry-form" class="card entry-form">
+      <div id="import-card" class="card">
+        <h3>明細を読み込む</h3>
+        <p id="import-help" class="help">銀行やカードの明細（CSV・PDF・画面の写真）を選ぶと、AIが読み取って記録の候補を作ります。確かめてから記録します。</p>
+        <p id="import-off" class="notice" hidden>明細の読み込みは、まだ使えません。AIのAPIキー（ANTHROPIC_API_KEY）を設定すると使えるようになります。</p>
+        <label id="import-pick" class="button primary file-button">
+          明細ファイルを選ぶ
+          <input id="import-file" type="file" accept=".csv,.tsv,.txt,.pdf,text/csv,text/plain,application/pdf,image/jpeg,image/png,image/webp,image/gif" hidden>
+        </label>
+        <p id="import-busy" class="busy" hidden><span class="sync-icon" aria-hidden="true">↻</span> <span id="import-busy-text"></span></p>
+
+        <div id="import-review" hidden>
+          <p id="import-note" class="help"></p>
+          <ul id="import-list" class="candidates"></ul>
+          <div class="reply-actions">
+            <button type="button" id="import-cancel" class="ghost">やめる</button>
+            <button type="button" id="import-save" class="primary"></button>
+          </div>
+        </div>
+      </div>
+
+      <details id="manual" class="card manual">
+        <summary>手入力で記録する</summary>
+      <form id="entry-form" class="entry-form">
         <h3 id="entry-title">記録する</h3>
         <div class="segment" role="radiogroup" aria-label="収入か支出か">
           <button type="button" role="radio" data-type="expense" aria-checked="true">支出</button>
@@ -110,6 +132,7 @@
           <button type="submit" id="entry-submit" class="primary">記録する</button>
         </div>
       </form>
+      </details>
 
       <div id="breakdown-card" class="card" hidden>
         <h3>支出の内訳</h3>
@@ -120,7 +143,7 @@
       <ul id="entries" class="list"></ul>
       <div id="money-empty" class="empty" hidden>
         <p class="empty-title">この月の記録はまだありません</p>
-        <p class="empty-sub">上のフォームから収入や支出を記録すると、ここに並びます。</p>
+        <p class="empty-sub">明細を読み込むか、手入力で記録すると、ここに並びます。</p>
       </div>
     </section>
   </main>
@@ -162,6 +185,20 @@
         </div>
       </div>
       <button type="button" class="ghost reopen" hidden>未返信に戻す</button>
+    </li>
+  </template>
+
+  <template id="candidate-tpl">
+    <li class="candidate">
+      <label class="candidate-main">
+        <input type="checkbox" class="candidate-check">
+        <span class="candidate-info">
+          <span class="candidate-memo"></span>
+          <span class="candidate-date"></span>
+        </span>
+        <span class="entry-amount"></span>
+      </label>
+      <select class="candidate-category" aria-label="カテゴリ"></select>
     </li>
   </template>
 
