@@ -121,6 +121,28 @@ export function initMoney({ api, toast: showToast }) {
     $('plan-fresh').textContent = `期間: ${period}。${p.lastExpenseDate ? `支出は ${md(p.lastExpenseDate)} の分まで記録されています。それより後に使ったお金は、明細を読み込むか手で記録するまで、ここに反映されません。` : '支出の記録がまだありません。'}固定費は「住まい・水道光熱・通信・サブスク」で、過去3期間の一番多い額を見込んでいます。`;
   }
 
+  /** ITOUCentral に渡している金額（今の期間の 収入 − 固定費）と、その内訳 */
+  function renderSurplus() {
+    const s = state.data.surplus;
+    const card = $('surplus-card');
+    if (!s) { card.hidden = true; return; }
+    card.hidden = false;
+    const signed = (n) => `${n < 0 ? '−' : ''}${yen(n)}`;
+    $('surplus-amount').textContent = s.amount === null ? '　まだ出せません' : `　${signed(s.amount)}`;
+    const shared = state.data.surplusShared ? 'ITOUCentral の料金提案には、この金額と期間だけを渡しています（内訳は渡しません）。' : '';
+    $('surplus-note').textContent = `${md(s.from)}〜${md(s.to)} の、収入 − 固定費です。${shared}${s.amount === null ? `${s.reason}。銀行の明細か給与明細を読み込むと出せます。` : ''}`;
+    const list = s.amount === null ? [] : [[s.source === 'estimate' ? '収入（過去の期間のうち一番少ない額）' : '収入（この期間に入った額）', s.income], ['固定費（払った分）', -s.fixedPaid], ['固定費（これから払う見込み）', -s.fixedUpcoming], ['開発部に回せるお金', s.amount]];
+    $('surplus-rows').replaceChildren(...list.flatMap(([name, amount], i) => {
+      const dt = document.createElement('dt');
+      dt.textContent = name;
+      const dd = document.createElement('dd');
+      dd.textContent = signed(amount);
+      if (i === list.length - 1) { dt.className = 'strong'; dd.className = 'strong'; }
+      return [dt, dd];
+    }));
+    $('surplus-help').textContent = '食費などの生活費（固定費以外の支出）は引いていません。この金額を全部開発部に回すと、生活費の分が残らない点に注意してください。賞与と、収入に数えないものは入れていません。';
+  }
+
   function renderSummary() {
     const { summary, monthlyBudget } = state.data;
     $('sum-income').textContent = yen(summary.income);
@@ -141,6 +163,7 @@ export function initMoney({ api, toast: showToast }) {
     ].join('');
 
     renderPlan();
+    renderSurplus();
   }
 
   function renderBreakdown() {
