@@ -226,14 +226,36 @@ export function initMoney({ api, toast }) {
     return p;
   }
   /** 給与明細1枚分の表示。saved なら、突き合わせの結果も出す */
+  const slash = (date) => date.split('-').map(Number).join('/');
   function payslipNode(p, saved) {
     const li = document.createElement('li');
     const title = document.createElement('p');
     title.className = 'doc-title';
-    const [y, m, d] = p.payDate.split('-').map(Number);
-    title.textContent = `${p.kind === 'bonus' ? '賞与明細' : '給与明細'}　${y}/${m}/${d} 支給${p.payer ? `　${p.payer}` : ''}`;
+    const name = p.kind === 'bonus' ? '賞与明細' : '給与明細';
+    const forMonth = p.forMonth ? `${slash(p.forMonth)}月分` : '';
+    title.textContent = `${name}　${saved ? `${slash(p.payDate)} 支給` : forMonth}${p.payer ? `　${p.payer}` : ''}`;
     const total = p.deductions.reduce((a, x) => a + x.amount, 0);
-    li.append(title, docRows([['総支給額', p.gross, true], ...p.deductions.map((x) => [x.name, x.amount]), ['控除の合計', total], ['手取り（差引支給額）', p.net, true]]));
+    li.append(title);
+    if (!saved) {
+      // 支給日は、確認画面で確かめて直せる。明細に書かれていなければ、本人が入れるまで記録できない
+      const label = document.createElement('label');
+      label.className = 'doc-date';
+      label.textContent = '支給日（給与が振り込まれた日）';
+      const input = document.createElement('input');
+      input.type = 'date';
+      input.className = 'payslip-date';
+      input.value = p.payDate ?? '';
+      input.onchange = () => { p.payDate = input.value || undefined; renderImport(); };
+      label.append(input);
+      li.append(label);
+      if (!p.payDate) {
+        const hints = ['この明細には支給日が書かれていませんでした。通帳などで確かめて入れてください。'];
+        if (p.issueDate) hints.push(`発行日は ${slash(p.issueDate)} です（支給日と同じとは限りません）。`);
+        if (p.depositDates?.length) hints.push(`銀行の明細には、手取りと同じ金額の入金が ${p.depositDates.map(slash).join('、')} にあります。`);
+        li.append(docNote(hints.join(''), true));
+      }
+    }
+    li.append(docRows([['総支給額', p.gross, true], ...p.deductions.map((x) => [x.name, x.amount]), ['控除の合計', total], ['手取り（差引支給額）', p.net, true]]));
     if (p.deductions.length === 0 || p.gross - total !== p.net) li.append(docNote('総支給額から控除を引いた額が、手取りと合いません。読み取りに誤りがあるかもしれないので、元の明細と見比べてください。', true));
     if (saved) li.append(p.entryId ? docNote('銀行の明細の入金と一致しました（収入はその入金で数えています）。') : docNote('手取りと同じ金額の入金が、銀行の明細に見つかりません。', true));
     return li;
@@ -584,7 +606,9 @@ export function initMoney({ api, toast }) {
     if (!reviewing) return;
     const picked = imp.candidates.filter((c) => c.checked);
     $('import-save').textContent = `選んだ ${picked.length + docCount} 件を記録する`;
-    $('import-save').disabled = picked.length + docCount === 0 || imp.busy;
+    const needDate = imp.payslips.some((p) => !p.payDate);
+    $('import-save').disabled = picked.length + docCount === 0 || imp.busy || needDate;
+    if (needDate) $('import-save').textContent = '支給日を入れると記録できます';
     $('import-entries-wrap').hidden = imp.candidates.length === 0;
     $('import-docs').replaceChildren(...imp.payslips.map((p) => payslipNode(p, false)), ...imp.withholdings.map(withholdingNode));
     $('import-list').replaceChildren(...imp.candidates.map((c) => {

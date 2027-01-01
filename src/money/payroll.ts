@@ -27,6 +27,20 @@ export interface PayslipInput {
   payer?: string;
 }
 
+/**
+ * 読み取った直後の給与明細（確認画面に出す候補）。
+ * 支給日が明細に書かれていないことがあるので、そのときは payDate を持たず、本人に入れてもらう。
+ */
+export interface PayslipCandidate extends Omit<PayslipInput, 'payDate'> {
+  payDate?: string;
+  /** 明細の発行日（参考。支給日とは限らない） */
+  issueDate?: string;
+  /** 何年何月分か（YYYY-MM。参考） */
+  forMonth?: string;
+  /** 手取りと同じ金額の入金が銀行の明細にある日（参考。支給日が無いときだけ） */
+  depositDates?: string[];
+}
+
 export type PayslipIssue = 'no-salary-deposit';
 
 export interface Payslip extends PayslipInput {
@@ -96,8 +110,20 @@ function payerOf(v: unknown): { payer?: string } {
   return payer ? { payer } : {};
 }
 
+/** AIの読み取り結果を候補にそろえる。支給日が無くても捨てない（確認画面で本人が入れる）。 */
+export function parsePayslipCandidate(input: Record<string, unknown>): PayslipCandidate {
+  const hasDate = validDate(input.payDate);
+  const { payDate: _unused, ...rest } = parsePayslipInput({ ...input, payDate: hasDate ? input.payDate : '2000-01-01' });
+  return {
+    ...rest,
+    ...(hasDate ? { payDate: input.payDate as string } : {}),
+    ...(validDate(input.issueDate) ? { issueDate: input.issueDate } : {}),
+    ...(typeof input.forMonth === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.forMonth) ? { forMonth: input.forMonth } : {}),
+  };
+}
+
 export function parsePayslipInput(input: Record<string, unknown>): PayslipInput {
-  if (!validDate(input.payDate)) throw new PayrollInputError('支給日が正しくありません');
+  if (!validDate(input.payDate)) throw new PayrollInputError('支給日を入力してください');
   const gross = yenAmount(input.gross, '総支給額', 1);
   const net = yenAmount(input.net, '手取り（差引支給額）', 1);
   if (net > gross) throw new PayrollInputError('手取りが総支給額より多くなっています');

@@ -39,7 +39,10 @@ function toast(message, isError = false) {
   el.classList.toggle('error', isError);
   el.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (el.hidden = true), isError ? 6000 : 3000);
+  // 長い文は読み終わるまで出しておく（最長20秒）。押せばすぐ消える
+  const ms = Math.min(20000, Math.max(isError ? 6000 : 3000, String(message).length * 120));
+  toast.timer = setTimeout(() => (el.hidden = true), ms);
+  el.onclick = () => { clearTimeout(toast.timer); el.hidden = true; };
 }
 
 const timeFmt = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });

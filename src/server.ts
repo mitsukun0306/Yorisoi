@@ -214,7 +214,8 @@ export function createAppServer(deps: ServerDeps): Server {
             return send(res, 200, {
               note: result.note,
               dropped: result.dropped,
-              payslips: result.payslips ?? [],
+              // 支給日が書かれていない給与明細には、同じ金額の入金がある日を参考として付ける（支給日とは決めつけない）
+              payslips: (result.payslips ?? []).map((p) => (p.payDate ? p : { ...p, depositDates: money.depositDatesFor(p.net) })),
               withholdings: result.withholdings ?? [],
               candidates: result.candidates.map((c) => {
                 // いまの設定（名前で決めるルール・自分の口座）を当てはめるとどうなるかを、候補の段階で見せる

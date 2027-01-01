@@ -280,6 +280,13 @@ export class MoneyStore {
     return result;
   }
 
+  /** 手取りと同じ金額で、まだどの給与明細とも対になっていない入金の日付（支給日を入れるときの参考。最大5つ、新しい順）。 */
+  depositDatesFor(net: number): string[] {
+    return [...new Set(Object.values(this.data.entries).filter((e) => e.type === 'income' && e.amount === net && !e.payslipId && !e.transferIn).map((e) => e.date))]
+      .sort((a, b) => b.localeCompare(a))
+      .slice(0, 5);
+  }
+
   /** 指定した月（支給日の月）の給与明細。 */
   payslips(month: string): Payslip[] {
     return this.data.payslips.filter((p) => p.payDate.startsWith(`${month}-`)).sort((a, b) => a.payDate.localeCompare(b.payDate));

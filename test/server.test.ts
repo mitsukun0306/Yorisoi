@@ -450,3 +450,22 @@ test('アプリ: 給与明細と源泉徴収票を読み取り → 記録 → �
   m = await month();
   assert.deepEqual([m.payslips.length, m.withholdings.length, m.entries[0].payslipId], [0, 0, undefined]);
 });
+
+test('アプリ: 支給日が書かれていない給与明細は、候補として返し、同じ金額の入金の日を参考に付ける。支給日なしでは記録できない', async (t) => {
+  const payslip = { kind: 'salary' as const, issueDate: '2026-12-20', gross: 300000, net: 240000, deductions: [{ name: '所得税', amount: 60000 }] };
+  const s = await start(undefined, async () => ({ note: '', dropped: 0, candidates: [], payslips: [payslip], withholdings: [] }));
+  t.after(s.close);
+  const send = (method: string, path: string, body?: unknown) =>
+    fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  await send('POST', '/api/money/entries/bulk', { entries: [{ type: 'income', amount: 240000, category: '給与', date: '2026-12-24', memo: 'キュウヨ' }] });
+
+  const analyzed = await (await send('POST', '/api/money/import/analyze', { name: 'slip.pdf', data: 'YQ==' })).json();
+  assert.equal(analyzed.payslips[0].payDate, undefined);
+  assert.deepEqual(analyzed.payslips[0].depositDates, ['2026-12-24']);
+  assert.equal((await send('POST', '/api/money/documents', { payslips: analyzed.payslips })).status, 400);
+  // 本人が支給日を入れれば記録でき、入金と対になる
+  assert.equal((await send('POST', '/api/money/documents', { payslips: [{ ...analyzed.payslips[0], payDate: '2026-12-24' }] })).status, 201);
+  const m = await (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+  assert.equal(m.payslips[0].entryId, m.entries[0].id);
+  assert.equal(m.payslips[0].issueDate, undefined); // 参考の項目は保存しない
+});
