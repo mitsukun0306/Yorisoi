@@ -85,9 +85,22 @@
         </div>
       </div>
 
+      <div id="issues-card" class="card issues" hidden>
+        <h3>確認が必要な取引 <span id="issues-count"></span></h3>
+        <p class="help">自分の口座あての振替や給与明細のうち、相手の明細で確かめられなかったものです（全期間）。</p>
+        <ul id="issues-list" class="issue-list"></ul>
+      </div>
+
+      <div id="payslips-card" class="card" hidden>
+        <h3>この月の給与明細</h3>
+        <p class="help">給与明細は収入に足しません。収入は、銀行の明細にある入金で数えます。</p>
+        <ul id="payslips-list" class="doc-list"></ul>
+      </div>
+
       <div id="import-card" class="card">
         <h3>明細を読み込む</h3>
-        <p id="import-help" class="help">銀行やカードの明細（CSV・PDF・画面の写真）を選ぶと、AIが読み取って記録の候補を作ります。確かめてから記録します。</p>
+        <p id="import-help" class="help">銀行やカードの明細、給与明細、源泉徴収票（CSV・PDF・画面の写真）を選ぶと、AIが読み取って記録の候補を作ります。確かめてから記録します。</p>
+        <p id="import-privacy" class="help warn">ファイルは中身ごとAI（Anthropic）に送られます。給与明細や源泉徴収票にマイナンバー（個人番号）が載っている場合は、必ず隠してから選んでください。氏名・住所・マイナンバーは、このアプリには保存しません。</p>
         <p id="import-off" class="notice" hidden>明細の読み込みは、まだ使えません。AIのAPIキー（ANTHROPIC_API_KEY）を設定すると使えるようになります。</p>
         <label id="import-pick" class="button primary file-button" hidden>
           明細ファイルを選ぶ
@@ -97,7 +110,14 @@
 
         <div id="import-review" hidden>
           <p id="import-note" class="help"></p>
+          <ul id="import-docs" class="doc-list"></ul>
+          <div id="import-entries-wrap">
+          <label class="import-account">この明細の口座（自分の口座との振替を突き合わせるのに使います）
+            <select id="import-account"></select>
+          </label>
+          <p class="help">口座を選ばずに記録済みの行は、口座を選んでチェックを入れて記録すると、二重にはならず口座だけが付きます。</p>
           <ul id="import-list" class="candidates"></ul>
+          </div>
           <div class="reply-actions">
             <button type="button" id="import-cancel" class="ghost">やめる</button>
             <button type="button" id="import-save" class="primary"></button>
@@ -136,15 +156,48 @@
       </details>
 
       <details id="rules-card" class="card manual">
-        <summary>収入に数えない振込元 <span id="rules-count" class="rules-count"></span></summary>
-        <p class="help">仕送りなど、月の収入に数えたくない入金の振込元を登録します。明細のメモ（摘要）に名前が含まれる入金が対象です。半角カナや空白の有無の違いは同じものとして扱います。</p>
+        <summary>名前で決めるルール <span id="rules-count" class="rules-count"></span></summary>
+        <p class="help">明細のメモ（摘要）に名前が含まれる記録に、カテゴリと数え方を付けます。例: 親からの振込を「仕送り」として収入に数えない、取引所への振込を「仮想通貨投資」にする（出金は、ほかの支出と同じく月の支出に数えます）。半角カナや空白の有無の違いは同じものとして扱います。</p>
         <ul id="rules-list" class="rules"></ul>
         <form id="rule-form" class="entry-form">
-          <label>振込元の名前（漢字とカナなど、複数あれば「、」で区切る）
+          <label>対象
+            <select id="rule-applies">
+              <option value="income">入金（振り込まれたお金）</option>
+              <option value="expense">出金（振り込んだ・支払ったお金）</option>
+            </select>
+          </label>
+          <label>名前（漢字とカナなど、複数あれば「、」で区切る）
             <input id="rule-keywords" type="text" maxlength="200" autocomplete="off" required>
           </label>
           <label>付けるカテゴリ
             <input id="rule-category" type="text" maxlength="30" autocomplete="off" value="仕送り" required>
+          </label>
+          <label class="check-line" id="rule-exclude-line">
+            <input id="rule-exclude" type="checkbox" checked>
+            <span>月の収入の合計に数えない（別枠で表示する）</span>
+          </label>
+          <div class="reply-actions">
+            <button type="submit" class="primary">登録する</button>
+          </div>
+        </form>
+      </details>
+
+      <details id="withholdings-card" class="card manual" hidden>
+        <summary>源泉徴収票（年ごと） <span id="withholdings-count"></span></summary>
+        <p class="help">1年分のまとめです。月の収入には足しません。</p>
+        <ul id="withholdings-list" class="doc-list"></ul>
+      </details>
+
+      <details id="accounts-card" class="card manual">
+        <summary>自分の口座 <span id="accounts-count" class="rules-count"></span></summary>
+        <p class="help">銀行、PayPay などの自分の口座を登録します。ここへの振込やチャージは支出に数えず「振替」とし、実際の使い道は、その口座の明細を読み込んだ分で数えます。振り込み先の明細に対応する入金が見つからないときは「確認が必要な取引」に出します。</p>
+        <ul id="accounts-list" class="rules"></ul>
+        <form id="account-form" class="entry-form">
+          <label>口座の名前（例: PayPay）
+            <input id="account-name" type="text" maxlength="30" autocomplete="off" required>
+          </label>
+          <label>ほかの口座の明細での書かれ方（複数あれば「、」で区切る。空なら口座の名前を使う）
+            <input id="account-keywords" type="text" maxlength="200" autocomplete="off" placeholder="例: PayPay、ペイペイ">
           </label>
           <div class="reply-actions">
             <button type="submit" class="primary">登録する</button>

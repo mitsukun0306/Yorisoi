@@ -378,3 +378,75 @@ test('アプリ: 更新でAIの付け直しを選ぶと、対象だけをAIに�
   assert.equal(failed.status, 502);
   assert.match((await failed.json()).error, /上限/);
 });
+
+test('アプリ: 自分の口座の登録 → 口座を選んで明細を記録 → 確認が必要な取引が出て、相手の明細で解消する', async (t) => {
+  const s = await start(undefined, async () => ({
+    note: '',
+    dropped: 0,
+    candidates: [
+      { type: 'expense', amount: 5000, category: 'その他', date: '2026-12-10', memo: 'ﾁｬｰｼﾞ ｻﾝﾌﾟﾙﾍﾟｲ' },
+      { type: 'expense', amount: 30000, category: 'その他', date: '2026-12-12', memo: 'サンプル取引所' },
+    ],
+  }));
+  t.after(s.close);
+  const send = (method: string, path: string, body?: unknown) =>
+    fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const month = async () => (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+
+  const bank = (await (await send('POST', '/api/money/accounts', { name: 'サンプル銀行' })).json()).account;
+  const pay = (await (await send('POST', '/api/money/accounts', { name: 'サンプルペイ' })).json()).account;
+  assert.equal((await send('POST', '/api/money/accounts', { name: 'サンプルペイ' })).status, 400);
+  assert.equal((await send('POST', '/api/money/rules', { keywords: ['サンプル取引所'], applies: 'expense', category: '投資テスト', exclude: false })).status, 201);
+
+  // 候補の段階で、振替とルールのカテゴリが分かる
+  const analyzed = await (await send('POST', '/api/money/import/analyze', { name: 'bank.csv', data: 'YQ==' })).json();
+  assert.deepEqual(analyzed.candidates.map((c: { category: string; transfer?: boolean }) => [c.category, c.transfer === true]), [['振替', true], ['投資テスト', false]]);
+
+  assert.equal((await send('POST', '/api/money/entries/bulk', { entries: analyzed.candidates, accountId: 'nope' })).status, 400);
+  assert.equal((await send('POST', '/api/money/entries/bulk', { entries: analyzed.candidates, accountId: bank.id })).status, 201);
+  let m = await month();
+  assert.equal(m.accounts.length, 2);
+  assert.deepEqual([m.summary.expense, m.summary.transferOut], [30000, 5000]);
+  assert.deepEqual(m.issues.map((i: { issue: string; accountName?: string }) => [i.issue, i.accountName]), [['no-destination-statement', 'サンプルペイ']]);
+
+  await send('POST', '/api/money/entries/bulk', { entries: [{ type: 'income', amount: 5000, category: '振替', date: '2026-12-10', memo: 'チャージ' }], accountId: pay.id });
+  m = await month();
+  assert.deepEqual(m.issues, []);
+  assert.equal(m.summary.income, 0);
+
+  assert.equal((await send('DELETE', `/api/money/accounts/${pay.id}`)).status, 200);
+  assert.equal((await send('DELETE', `/api/money/accounts/${pay.id}`)).status, 404);
+});
+
+test('アプリ: 給与明細と源泉徴収票を読み取り → 記録 → 月の画面に出て、入金と突き合わせる', async (t) => {
+  const payslip = { kind: 'salary' as const, payDate: '2026-12-25', gross: 300000, net: 240000, deductions: [{ name: '所得税', amount: 60000 }], payer: 'サンプル株式会社' };
+  const withholding = { year: 2026, payment: 4200000, afterDeduction: -1, withholdingTax: 82000, socialInsurance: 610000, payer: 'サンプル株式会社' };
+  const s = await start(undefined, async () => ({ note: '', dropped: 0, candidates: [], payslips: [payslip], withholdings: [withholding] }));
+  t.after(s.close);
+  const send = (method: string, path: string, body?: unknown) =>
+    fetch(`${s.base}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const month = async () => (await fetch(`${s.base}/api/money?month=2026-12`)).json();
+
+  const analyzed = await (await send('POST', '/api/money/import/analyze', { name: 'slip.pdf', data: 'YQ==' })).json();
+  assert.deepEqual([analyzed.candidates.length, analyzed.payslips.length, analyzed.withholdings.length], [0, 1, 1]);
+  assert.equal((await send('POST', '/api/money/documents', {})).status, 400);
+  assert.deepEqual(await (await send('POST', '/api/money/documents', { payslips: analyzed.payslips, withholdings: analyzed.withholdings })).json(), { payslips: 1, withholdings: 1, skipped: 0 });
+
+  let m = await month();
+  assert.equal(m.summary.income, 0);
+  assert.equal(m.payslips.length, 1);
+  assert.equal(m.withholdings[0].year, 2026);
+  assert.deepEqual(m.issues.map((i: { issue: string }) => i.issue), ['no-salary-deposit']);
+
+  await send('POST', '/api/money/entries/bulk', { entries: [{ type: 'income', amount: 240000, category: '給与', date: '2026-12-25', memo: 'キュウヨ' }] });
+  m = await month();
+  assert.deepEqual(m.issues, []);
+  assert.equal(m.summary.income, 240000);
+  assert.equal(m.payslips[0].entryId, m.entries[0].id);
+
+  assert.equal((await send('DELETE', `/api/money/payslips/${m.payslips[0].id}`)).status, 200);
+  assert.equal((await send('DELETE', `/api/money/withholdings/${m.withholdings[0].id}`)).status, 200);
+  assert.equal((await send('DELETE', `/api/money/withholdings/${m.withholdings[0].id}`)).status, 404);
+  m = await month();
+  assert.deepEqual([m.payslips.length, m.withholdings.length, m.entries[0].payslipId], [0, 0, undefined]);
+});

@@ -232,3 +232,29 @@ button.small { padding: 4px 12px; font-size: 13px; }
 #money .check-line input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 #update-plan { margin: 0 0 10px; }
 #update-card button.danger { border-color: var(--danger); color: var(--danger); }
+
+/* ---- 振替の突き合わせ ---- */
+.issues { border-color: var(--danger); }
+.issues h3 { color: var(--danger); }
+.issue-list { list-style: none; margin: 0; padding: 0; }
+.issue-list li { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.issue-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+.issue-head .memo { min-width: 0; overflow-wrap: anywhere; }
+.issue-head .amount { flex: none; font-variant-numeric: tabular-nums; }
+.issue-why { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.import-account { display: block; font-size: 13px; color: var(--muted); margin: 0 0 10px; }
+#money .check-line input[type="checkbox"] { display: inline-block; }
+.entry-form .check-line { margin-top: 12px; color: var(--text); }
+
+/* 給与明細・源泉徴収票 */
+.doc-list { list-style: none; margin: 0; padding: 0; }
+.doc-list li { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.doc-title { font-weight: 600; margin: 0 0 4px; overflow-wrap: anywhere; }
+.doc-rows { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+.doc-rows dt { color: var(--muted); overflow-wrap: anywhere; }
+.doc-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.doc-rows .strong { font-weight: 600; color: inherit; }
+.doc-note { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.doc-note.bad { color: var(--danger); font-weight: 600; }
+.doc-list .reply-actions { margin-top: 6px; }
+.help.warn { color: var(--danger); }
