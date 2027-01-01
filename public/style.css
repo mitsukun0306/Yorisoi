@@ -236,6 +236,16 @@ button.small { padding: 4px 12px; font-size: 13px; }
 
 /* ---- 振替の突き合わせ ---- */
 .issues { border-color: var(--danger); }
+/* 確認が必要な取引とエラーは、別の画面に分ける */
+#money:not(.show-issues) > .issues-view { display: none; }
+#money.show-issues > :not(.issues-view) { display: none; }
+.issues-view > .ghost { margin-bottom: 12px; }
+.issues-open {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; margin: 0 0 16px; padding: 12px 16px;
+  border: 1px solid var(--danger); border-radius: 14px; background: var(--surface); color: var(--danger); font-weight: 600; font-size: 15px; text-align: left; cursor: pointer;
+}
+.issue-group { margin: 12px 0 0; font-size: 14px; font-weight: 600; }
+.issue-time { font-size: 12px; color: var(--muted); }
 .issues h3 { color: var(--danger); }
 .issue-list { list-style: none; margin: 0; padding: 0; }
 .issue-list li { padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
